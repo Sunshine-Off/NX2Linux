@@ -232,6 +232,19 @@ class PushedPaths(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], 'python3 tools/engine.py check')
         self.assertIn('Reproduce: python3 tools/engine.py check', err.getvalue())
 
+    def test_without_swift_only_the_swift_checks_are_skipped(self):
+        for has_swift in (False, True):
+            ran = []
+            with self.subTest(swift=has_swift), mock.patch.object(H.shutil, 'which', return_value='/usr/bin/swift' if has_swift else None), \
+                 mock.patch.object(H, 'sh', side_effect=lambda command, cwd: ran.append(command) or 0), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(H.run('pre-push', list(H.CHECKS)), 0)
+            swift = [c for c in H.CHECKS if 'swift' in c.command]
+            self.assertEqual([c.cwd for c in swift], ['frontend', 'frontend-ios'])
+            self.assertEqual(ran, [H.SYNC] + [c.command for c in H.CHECKS if has_swift or c not in swift])
+            for c in swift:
+                self.assertEqual(f'{c.name} skipped, swift is not installed. CI runs it.' in out.getvalue(), not has_swift)
+
     def test_a_patch_push_does_not_sync_the_engine_or_run_slow_checks(self):
         with mock.patch.object(H, 'sh', return_value=0) as run:
             code, _ = self.run_hook('.upstream-ref')
