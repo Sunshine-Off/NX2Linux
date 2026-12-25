@@ -216,11 +216,13 @@ def nx_extract_command(*args) -> list[str]:
 
 
 def not_started(output: str, code: int) -> str:
-    """The message for a `dotnet run` that failed before nx_extract could answer: the first few error lines, each one once"""
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    """The message for a `dotnet run` that left no [RED] reason: its error lines, or else its first lines, stack frames aside. Five at most, each one once"""
+    lines = [line.strip() for line in output.splitlines() if line.strip() and not line.strip().startswith('at ')]
     errors = list(dict.fromkeys(re.sub(r'\s*\[[^\]]*proj\]$', '', line) for line in lines if re.search(r'\berror\b', line, re.IGNORECASE)))
-    return '\n'.join([f'nx_extract could not be built or started (dotnet exited with {code}):', *(f'  {line}' for line in errors[:5] or lines[-1:]),
-                      'The first run needs the network to download the .NET packages of nx_extract'])
+    message = [f'nx_extract could not be built, started or finished (dotnet exited with {code}):', *(f'  {line}' for line in (errors or lines)[:5])]
+    if re.search(r'\bNU1[13]\d\d\b|nuget\.org|service index', output):   # a restore that failed, not a missing SDK or a crash
+        message.append('The first run needs the network to download the .NET packages of nx_extract')
+    return '\n'.join(message)
 
 
 def application_ids(keys: Path, package: Path) -> list[str]:
@@ -230,7 +232,7 @@ def application_ids(keys: Path, package: Path) -> list[str]:
     output = (done.stdout or '') + (done.stderr or '')
     if done.returncode != 0:
         reasons = [line[len('[RED] '):].rstrip('. ') for line in output.splitlines() if line.startswith('[RED] ')]
-        if not reasons:   # nx_extract says why it refuses a package in [RED] lines: without one, `dotnet run` itself failed
+        if not reasons:   # nx_extract says why it refuses a package in [RED] lines: without one, dotnet or nx_extract itself failed
             raise PackageError(not_started(output, done.returncode), done.returncode)
         raise PackageError('the package cannot be read: ' + '. '.join(reasons)
                            + '. Check that --keys is the prod.keys of this console generation and that the file is a complete NSP or XCI', done.returncode)
