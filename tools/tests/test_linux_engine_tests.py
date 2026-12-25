@@ -53,6 +53,27 @@ class Tree(unittest.TestCase):
         self.assertEqual(tests, [('test_ours.py', True), ('test_shared.py', True), ('test_up.py', False)])
         self.assertEqual(excluded, {})
 
+    def test_the_summary_counts_the_skips_and_names_the_files_skipped_entirely(self):
+        head = 'import unittest\n'
+        skip = head + "@unittest.skip('no Remill')\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
+        setup = head + ("class T(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls): raise unittest.SkipTest('x')\n"
+                        "    def test_a(self): pass\n")
+        part = setup + ("class U(unittest.TestCase):\n    def test_b(self): pass\n    @unittest.skip('y')\n    def test_c(self): pass\n"
+                        "    def test_d(self):\n        with self.subTest(n=1): self.skipTest('z')\n")
+        self.add_test('test_skip.py', skip)
+        self.add_test('test_setup.py', setup)
+        self.add_test('test_part.py', part)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = let.run([('test_skip.py', True), ('test_setup.py', False), ('test_part.py', True)], self.engine, gha=True)
+        text = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn('  fork     test_skip.py', text)
+        self.assertIn('  upstream test_setup.py', text)
+        self.assertNotIn(' test_part.py', text)
+        self.assertEqual(text.count('::notice::'), 1)
+        self.assertIn('::notice::engine tests: 2 tests run, 6 skipped, 2 files entirely skipped (1 fork)', text)
+
     def test_a_changed_or_deleted_file_is_not_a_fork_test(self):
         changed = f'diff --git a/{let.TESTS}/test_up.py b/{let.TESTS}/test_up.py\nindex 1..2 100644\n'
         self.patches('linux', {'1.patch': changed + created('test_gone.py'), '2.patch': created('test_gone.py', 'deleted')})

@@ -6,7 +6,7 @@
 
 The list is the union of upstream's portable bucket (engine/dm/tools/run_tool_tests.py) and every dm/tools/tests/test_*.py that a
 patch of patches/series.common or series.linux creates. The bucket alone would skip ours: its detector reads a test's text and leaves
-out any that mentions clang, nx_extract or darwin. Upstream's files start from engine/ by path, as upstream starts them. Ours start by
+out any that mentions clang, nx_extract or darwin. `run` ends with the tests run and skipped, and names the files where every test was skipped. Upstream's files start from engine/ by path, as upstream starts them. Ours start by
 module name from their own folder, because they import each other by bare name."""
 import argparse
 import importlib.util
@@ -24,8 +24,6 @@ EXCLUDED = {
     'test_build_seed_1818_1820.py': "NX2Apple test, Apple only: one case reads dm/games/<lower-case title ID> (needs macOS's "
                                     'case-insensitive disk), one builds a mac-app, which needs Apple silicon',
 }
-
-
 def fork_tests(root=ROOT):
     """the test files that the patches of the two Linux series create, less those a later patch deletes"""
     found = set()
@@ -63,18 +61,45 @@ def command(name, is_ours, engine):
     return f'{TESTS}/{name}', engine, {**UPSTREAM_ENV, **os.environ}
 
 
+def counts(output):
+    """(tests run, tests skipped, every test skipped) of one file, from the output of `python -m unittest -v`"""
+    ran = list(re.finditer(r'^Ran (\d+) tests? in ', output, re.M))
+    if not ran:
+        return 0, 0, False
+    total = int(ran[-1][1])
+    found = re.search(r'^(?:OK|FAILED) \(.*?\bskipped=(\d+)', output[ran[-1].end():], re.M)
+    skipped = int(found[1]) if found else 0
+    # a skipped class or module setup and a skipped subtest (indented) count as skipped, but are not among the tests of "Ran N"
+    extra = len(re.findall(r"^(?:(?:setUpClass|setUpModule) \(| {2}).*\.\.\. skipped ", output, re.M))
+    executed = max(total - max(skipped - extra, 0), 0)
+    return executed, skipped, bool(skipped) and not executed
+
+
 def run(tests, engine, logs=None, gha=False):
-    failed = []
+    failed, whole = [], []
+    executed = skipped = 0
     for name, is_ours in tests:
         target, cwd, env = command(name, is_ours, engine)
         r = subprocess.run([sys.executable, '-m', 'unittest', '-v', target], cwd=cwd, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
         if logs:
             (logs / f'{name}.log').write_text(r.stdout)
+        n, k, every = counts(r.stdout)
+        executed, skipped = executed + n, skipped + k
+        if every and not r.returncode:
+            whole.append((name, is_ours))
         if r.returncode:
             failed.append(name)
             print('\n'.join(r.stdout.splitlines()[-40:]))
             print(f'::error::{name} failed' if gha else f'FAILED: {name}', flush=True)
+    if whole:
+        print(f'{len(whole)} files where every test was skipped:')
+        for name, is_ours in whole:
+            print(f'  {"fork    " if is_ours else "upstream"} {name}')
+    totals = f'{executed} tests run, {skipped} skipped, {len(whole)} files entirely skipped ({sum(o for _, o in whole)} fork)'
+    if gha:
+        print(f'::notice::engine tests: {totals}')
+    print(totals)
     print(f'{len(tests)} engine test files, {len(failed)} failed' + (f': {", ".join(failed)}' if failed else ''))
     return 1 if failed else 0
 
