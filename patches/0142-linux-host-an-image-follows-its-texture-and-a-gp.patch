@@ -1,0 +1,652 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shikosu <teovidal01@gmail.com>
+Date: Fri, 25 Dec 2026 17:03:02 +0100
+Subject: [PATCH] Linux host: an image follows its texture, and a GPU library
+ of another version is refused
+
+The replay in C keeps the image of a render target by the address of its texture object. It is now told each time a texture is initialised there, so it does not go on drawing into the image of the last one (or into none, when that image was freed). A game's thread may initialise a texture while the queue's thread asks for its image, at any point of either: an image is now used only for the texture object it was made for, whatever order the two get in. Before, the last image could be kept for the new texture, and the new texture could be uploaded into the smaller image of the last one. A texture that is initialised again each time its image is made is left out of the draw after four tries, and counted. A finalized texture is found at every moment too, and a clear whose target has no image no longer drops the rest of the submit.
+
+An image there is no room for is asked for again when an image was freed, when its texture is initialised again, or after 60 frames, and not at every binding. A callback of the replay that fails is counted by its reason in the coverage report and said three times: one run wrote 59,864 lines when the image table was full.
+
+horizon_gpu.py checks the number of the library's interface before it opens the device. A library built before a pull would otherwise run with its old limits and without the messages above. A run that asks for the GPU (NX2LINUX_GPU) stops before it recompiles anything, with the command that builds the library again in the folder it was looked for in. It also stops when there is no Vulkan device: the error was dropped in a ctypes callback, and the game ran without a picture.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+Upstream-Status: fork-only
+Reason: The files belong to the Linux host, which exists only in this fork
+Issue: Sunshine-Off/NX2Linux#31
+---
+ dm/tools/horizon_gpu.py            |  30 ++-
+ dm/tools/horizon_nvn.py            |  15 +-
+ dm/tools/horizon_run.py            |   4 +
+ dm/tools/nvn_gpu.py                |  55 ++++-
+ dm/tools/nvn_replay.py             |  17 +-
+ dm/tools/tests/test_horizon_gpu.py |   3 +-
+ dm/tools/tests/test_nvn_replay.py  | 327 +++++++++++++++++++++++++++++
+ 7 files changed, 424 insertions(+), 27 deletions(-)
+ create mode 100644 dm/tools/tests/test_nvn_replay.py
+
+diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
+index 082264b..0b361b9 100644
+--- a/dm/tools/horizon_gpu.py
++++ b/dm/tools/horizon_gpu.py
+@@ -2,8 +2,10 @@
+ The library is found through NX2LINUX_GPU_LIB, else ~/.cache/nx2linux/build-host (where `cmake -B` of linux/host puts it). The structures below mirror Nx2Draw in linux/host/gpu.c field by field."""
+ import ctypes as C
+ import os
++import shlex
+ from pathlib import Path
+ 
++ABI = 1   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
+ MAX_TARGETS = 8
+ EVENTS = {1: 'quit', 2: 'resize', 3: 'key_down', 4: 'key_up', 5: 'pad_added', 6: 'pad_removed', 7: 'pad_down', 8: 'pad_up', 9: 'pad_axis'}   # as horizon_display.EVENTS
+ 
+@@ -60,16 +62,36 @@ class Dispatch(C.Structure):
+     _fields_ = [('cs', C.c_uint32), ('groups', C.c_uint32 * 3), ('nbufs', C.c_uint32), ('bufs', Buf * 32), ('ntex', C.c_uint32), ('tex', Tex * 32), ('nimgs', C.c_uint32), ('pad', C.c_uint32), ('imgs', Img * 8)]
+ 
+ 
++def library_file(): return os.environ.get('NX2LINUX_GPU_LIB') or str(Path.home() / '.cache/nx2linux/build-host/libnx2linux_gpu.so')
++
++
+ def library_path():
+-    p = os.environ.get('NX2LINUX_GPU_LIB') or str(Path.home() / '.cache/nx2linux/build-host/libnx2linux_gpu.so')
++    p = library_file()
+     return p if os.path.exists(p) else None
+ 
+ 
++def build_command():
++    """What makes the library anew where it is looked for: build-host without a folder builds in the repository, which no run looks at"""
++    p, cli = Path(library_file()).resolve(), Path(__file__).resolve().parents[3] / 'linux/cli/nx2linux.py'
++    s = shlex.join(['python3', str(cli) if cli.exists() else 'linux/cli/nx2linux.py', 'build-host', '--build-dir', str(p.parent)])
++    return f'`{s}`' + ('' if p.name == 'libnx2linux_gpu.so' else f', and set NX2LINUX_GPU_LIB to {p.with_name("libnx2linux_gpu.so")}')
++
++
++def load():
++    """The library, or a GpuError with what to do: it is not built, or it is not of this engine (built before a pull: its limits and its calls are others, and most of them would seem to work)"""
++    path = library_path()
++    if path is None: raise GpuError(f'libnx2linux_gpu.so not found ({library_file()}): build it with {build_command()}')
++    try: lib = C.CDLL(path)
++    except OSError as e: raise GpuError(f'{path} cannot be loaded ({e}): remove it, then build it with {build_command()}')
++    try: abi = lib.nx2gpu_abi()
++    except AttributeError: abi = 0   # before the number existed
++    if abi != ABI: raise GpuError(f'{path} is {"older" if abi < ABI else "newer"} than this engine (interface {abi}, {ABI} is needed): build it again with {build_command()}')
++    return lib
++
++
+ class Gpu:
+     def __init__(self, software=False):
+-        path = library_path()
+-        if path is None: raise GpuError('libnx2linux_gpu.so not found: build linux/host (cmake -S linux/host -B ~/.cache/nx2linux/build-host && cmake --build ~/.cache/nx2linux/build-host) or set NX2LINUX_GPU_LIB')
+-        L = self.lib = C.CDLL(path)
++        L = self.lib = load()
+         L.nx2gpu_error.restype = C.c_char_p; L.nx2gpu_name.restype = C.c_char_p
+         L.nx2gpu_open.argtypes = [C.c_int]
+         L.nx2gpu_shader.argtypes = [C.c_char_p, C.c_uint32]; L.nx2gpu_shader.restype = C.c_uint32
+diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
+index df01db2..7798cf4 100644
+--- a/dm/tools/horizon_nvn.py
++++ b/dm/tools/horizon_nvn.py
+@@ -565,15 +565,16 @@ for _name, _key in (('Target', 'target'), ('Width', 'width'), ('Height', 'height
+ def _(n, r):
+     b = n.get(r[1])
+     d = desc_of(b)
+-    n.ghost.pop(r[0], None)
+-    if n.gpu: n.gpu.forget(r[0])   # a texture object initialised again at this address: the image of the last one is not this texture's
+     n.o[r[0]] = Obj(kind='texture', w=max(1, d.width), h=max(1, d.height) if d.target != 0 else 1, d=d, pool=b.get('pool', 0), off=b.get('off', 0), flags=d.flags, swz=b.get('swz', (2, 3, 4, 5)), dsmode=b.get('dsmode', 0))
++    n.ghost.pop(r[0], None)
++    if n.gpu: n.gpu.forget(r[0])   # a texture object initialised again at this address: the image of the last one is not this texture's. After the new description: what the queue's thread asks from the bump on is about this texture
+     ret(r, 1)
+ @nvn('nvnTextureFinalize')
+ def _(n, r):
+     # the object is only the CPU side of a texture: a pool that registered it keeps its descriptor, and the game may sample through the pool after it finalized the object. The description stays (ghost) for that
+-    t = n.o.pop(r[0], None)
+-    if t is not None and t.get('kind') == 'texture': n.ghost[r[0]] = t
++    t = n.o.get(r[0])
++    if t is not None and t.get('kind') == 'texture': n.ghost[r[0]] = t   # before it leaves n.o: the queue's thread finds it in one of them at any moment
++    n.o.pop(r[0], None)
+ for _name, _get in (('Width', lambda t: t['d'].width), ('Height', lambda t: t['d'].height), ('Depth', lambda t: t['d'].depth), ('Levels', lambda t: t['d'].levels), ('Samples', lambda t: t['d'].samples),
+                     ('Format', lambda t: t['d'].format), ('Target', lambda t: t['d'].target), ('Flags', lambda t: t['d'].flags), ('Stride', lambda t: t['d'].stride),
+                     ('StorageSize', lambda t: nvn_layout.layout(t['d']).size), ('MemoryPool', lambda t: t['pool']), ('MemoryOffset', lambda t: t['off'])):
+@@ -1004,8 +1005,10 @@ def bootstrap_loader(hz, r):
+     if not hasattr(hz, 'nvn'):
+         hz.nvn = Nvn(hz); hz.nvn.display_factory = hz.display_factory
+         if os.environ.get('NX2LINUX_GPU'):   # NX2LINUX_GPU=1: the draws are rendered on the host GPU (NX2LINUX_GPU=soft: on the CPU Vulkan device)
+-            import nvn_gpu
+-            hz.nvn.gpu = nvn_gpu.GpuBackend(hz.nvn, software=os.environ['NX2LINUX_GPU'] == 'soft'); hz.log(f'[nvn] drawing on {hz.nvn.gpu.gpu.name}')
++            import horizon_gpu, nvn_gpu
++            try: hz.nvn.gpu = nvn_gpu.GpuBackend(hz.nvn, software=os.environ['NX2LINUX_GPU'] == 'soft')
++            except horizon_gpu.GpuError as e: hz.log(f'[RED] NX2LINUX_GPU={os.environ["NX2LINUX_GPU"]}, but there is no GPU to draw with: {e}'); os._exit(3)   # raised in a ctypes callback it would be dropped, and the run would go on without a picture
++            hz.log(f'[nvn] drawing on {hz.nvn.gpu.gpu.name}')
+             if os.environ.get('NX2LINUX_NVN_NATIVE', '1') != '0' and hasattr(hz.aot, 'register_native'):   # the hot calls in C (nvn_rec.py); NX2LINUX_NVN_NATIVE=0: all in Python
+                 import nvn_rec
+                 try: hz.nvn.rec = nvn_rec.Recorder(hz.nvn.gpu.gpu.lib, ctypes.cast(hz.aot.lib.aot_guest_ptr, ctypes.c_void_p)); hz.log(f'[nvn] {len(hz.nvn.rec.names)} NVN calls recorded in C')
+diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
+index b43758e..df75e28 100644
+--- a/dm/tools/horizon_run.py
++++ b/dm/tools/horizon_run.py
+@@ -40,6 +40,10 @@ def main():
+     p.add_argument('--report-json', metavar='FILE', help='write the numbers of the run here when it ends (with --build-only: the static part only): how many functions are native, how many went to the JIT, and the runtime counters (aot_report.py)')
+     p.add_argument('--no-profile', action='store_true', help='do not apply the per-title workarounds'); p.add_argument('--verbose', action='store_true')
+     a = p.parse_args()
++    if os.environ.get('NX2LINUX_GPU') and not a.build_only:   # before the modules are recompiled: a library of another version stops the run, there is no other way to draw
++        import horizon_gpu
++        try: horizon_gpu.load()
++        except horizon_gpu.GpuError as e: sys.exit(f'[RED] {e}')
+     import horizon_game
+     game = horizon_game.HorizonGame(a.title)
+     have = sorted(p.name[:-len('.manifest.json')] for p in Path(a.modules).glob('*.manifest.json'))
+diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
+index 54acfc7..4d30706 100644
+--- a/dm/tools/nvn_gpu.py
++++ b/dm/tools/nvn_gpu.py
+@@ -108,6 +108,8 @@ class GpuBackend:
+         self.c1 = {}         # shader key -> its constant buffer 1
+         self.drivers = {}    # (stage kind, draw values) -> the c0 segment
+         self.images = {}     # texture pointer -> dict(id, w, h, fmt, uploaded, target)
++        self.made_for = {}   # texture pointer -> the texture object (Nvn.o) its image was made for. Another one at the pointer is another texture, whatever forget() was in time to do
++        self.refused, self.freed = {}, 0   # texture pointer -> (texture object, self.freed and the presents at that moment, why): the images there was no room for. freed: the images freed so far
+         self.dummies = {}
+         self.draw_texture_modules = None
+         self.alias_at = {}   # memory address -> the first alias key seen there
+@@ -236,24 +238,52 @@ class GpuBackend:
+         return n.o.get(ptr) or getattr(n, 'ghost', {}).get(ptr)
+ 
+     def forget(self, ptr):
+-        """A texture object is initialised again at ptr: the image of the last one is looked for by memory and description again. An image that nothing else names is freed"""
+-        im = self.images.pop(ptr, None)
+-        if im is None or im in self.alias.values() or any(v is im for v in self.images.values()): return
+-        self.gpu.image_free(im['id'])
+-
++        """A texture object was initialised again at ptr (a game's thread, while the queue's thread may be anywhere in image_of): the image of the last one is looked for by memory and description again.
++        C is told each time, and last: it keeps the image of a render target by its pointer, and when no image is found here one may be in the making for the last texture"""
++        if self.made_for.get(ptr) is not self.texture(ptr): self.release(ptr)
++        if getattr(self.nvn, 'creplay', None): self.nvn.creplay.bump(2)
++
++    def release(self, ptr):
++        """ptr has no image any more. An image that nothing else names is freed"""
++        im = self.images.pop(ptr, None); self.made_for.pop(ptr, None)
++        if im is None or im in self.alias.values() or any(v is im for v in list(self.images.values())): return
++        self.free_image(im['id'])
++
++    def free_image(self, i): self.gpu.image_free(i); self.freed += 1
++
++    REFUSAL_PRESENTS = 60   # the card's memory is shared with other programs: room may come back with no image of this run freed
++
++    def new_image(self, ptr, t, *size):
++        """The library's image for the texture t at ptr. A refusal is remembered until an image is freed, the texture is initialised again or 60 frames went by: a full card is not asked again at every binding of every frame"""
++        was, now = self.refused.get(ptr), (self.freed, self.nvn.stats['presents'])
++        if was and was[0] is t and was[1] == now[0] and now[1] - was[2] < self.REFUSAL_PRESENTS: raise hg.GpuError(was[3])
++        try: i = self.gpu.image(*size)
++        except hg.GpuError as e: self.refused[ptr] = (t, *now, str(e)); raise
++        self.refused.pop(ptr, None)
++        return i
+ 
+     def vk_format(self, fmt, what='texture'):
+         f = NVN_TO_VK.get(fmt)
+         if f is None: raise Skip(f'{what} format {fmt:#x}')
+         return f
+ 
++    IMAGE_TRIES = 4   # a texture that is initialised again more often than this while its image is made is left out of the draw, which asks again the next time
++
+     def image_of(self, ptr, target=False):
+         """The GPU image of an NVN texture (created on first use, with all its levels and layers; sampled textures are read from the game's memory then)"""
++        for _ in range(self.IMAGE_TRIES):
++            im = self.image_once(ptr, target)
++            if im: return im
++        raise Skip('texture initialised again each time its image was made')
++
++    def image_once(self, ptr, target):
++        """image_of for the description ptr has now, or None: look again"""
+         n = self.nvn
+         t = self.texture(ptr)
+         if not t or 'd' not in t: raise Skip('unknown texture')
+         d = t['d']
+         im = self.images.get(ptr)
++        if im is not None and self.made_for.get(ptr) is not t: self.release(ptr); im = None   # of the texture that was here before: its size is not this one's
+         if im is None:
+             if d.samples > 1: raise Skip('multisampled texture')
+             if d.target in (0, 3, 6, 10): raise Skip(f'texture target {d.target}')
+@@ -270,15 +300,18 @@ class GpuBackend:
+             # textures of the same memory, format and size are one image: a game makes one for the depth buffer and others to sample it (its depth, its stencil), or one for a shadow map and one to read it
+             alias = (n.pool_addr(t.get('pool', 0), t.get('off', 0)), d.format, d.target, w, h, d.depth, levels, d.samples) if t.get('pool') else None
+             if alias and alias in self.alias:
+-                self.images[ptr] = self.alias[alias]; self.count('texture sharing the image of another')
+-                return self.image_of(ptr, target)
++                self.images[ptr] = self.alias[alias]; self.made_for[ptr] = t; self.count('texture sharing the image of another')
++                return None
+             if alias:
+                 other = self.alias_at.setdefault(alias[0], alias)
+                 if other != alias:   # the same memory holds two textures that differ in format or size: each gets an image of its own, and what one draws the other does not see
+                     self.count('alias: a texture of the same memory with another format or size is not shared')
+                     self.case(f'memory {alias[0]:#x} holds format {other[1]:#x} {other[3]}x{other[4]} and format {alias[1]:#x} {alias[3]}x{alias[4]}')
+-            im = self.images[ptr] = dict(id=self.gpu.image(w, h, vkf, dep, layers, levels, kind), w=w, h=h, fmt=vkf, depth=depth, kind=kind, layers=layers, levels=levels, uploaded=False, written=False)
+-            if alias: self.alias[alias] = im
++            i = self.new_image(ptr, t, w, h, vkf, dep, layers, levels, kind)   # the game's threads run during this call
++            if self.texture(ptr) is not t: self.free_image(i); return None   # one of them initialised the texture again: this image is for nobody
++            im = dict(id=i, w=w, h=h, fmt=vkf, depth=depth, kind=kind, layers=layers, levels=levels, uploaded=False, written=False)
++            if alias: self.alias[alias] = im   # first: release() frees an image it does not find here
++            self.images[ptr] = im; self.made_for[ptr] = t
+         if target: im['written'] = True
+         elif not im['written']:
+             if not im['uploaded']:
+@@ -363,7 +396,7 @@ class GpuBackend:
+                 self.gpu.clear_color(im['id'], color, view['base_level'] if view['set_levels'] else 0, view['nlevels'] if view['set_levels'] else 0,
+                                      view['min_layer'] if view['set_layers'] else 0, view['nlayers'] if view['set_layers'] else 0, bits=bits)
+             else: self.gpu.clear_color(im['id'], color, bits=bits)
+-        except Skip: pass
++        except (Skip, hg.GpuError) as e: self.count(f'clear: {str(e).split(": ", 1)[-1]}')   # no image for the target, or one that was freed meanwhile: the commands after the clear are made all the same
+ 
+     def read_bitmap(self, ptr):
+         """The RGBA8 pixels of a render target, for the window"""
+@@ -481,7 +514,7 @@ class GpuBackend:
+         try:
+             im = self.image_of(ptr, target=True)
+             if im['depth'] and dmask: self.gpu.clear_depth(im['id'], depth, stencil)
+-        except Skip: pass
++        except (Skip, hg.GpuError) as e: self.count(f'clear: {str(e).split(": ", 1)[-1]}')
+ 
+     def _buffer(self, addr, size, limit=MAX_VERTEX_BYTES):
+         if not addr or size <= 0: return b''
+diff --git a/dm/tools/nvn_replay.py b/dm/tools/nvn_replay.py
+index 3b923da..41e759d 100644
+--- a/dm/tools/nvn_replay.py
++++ b/dm/tools/nvn_replay.py
+@@ -153,6 +153,14 @@ class CReplay:
+         return b''.join(out)
+ 
+     # ---- the callbacks: what C asks of the game's objects ----
++    FAILURES_SAID = 3
++
++    def callback_failed(self, what, e):
++        """A callback that raised: counted by its reason in the coverage report, and only the first ones of a reason are said. One reason can fail every binding of every frame (no room for more images)"""
++        why = f'{what} callback failed: ' + (str(e).split(': ', 1)[-1] if isinstance(e, hg.GpuError) else type(e).__name__)   # the library's reason, without the size and the format that were asked
++        self.b.count(why); n = self.b.stats['skipped'][why]
++        if n <= self.FAILURES_SAID: self.nvn.hz.log(f'[nvn] replay: {what} callback failed: {type(e).__name__}: {e}' + (' (from here on this reason is only counted)' if n == self.FAILURES_SAID else ''))
++
+     def stages_of(self, ptr):
+         n = self.nvn; by_stage = {}
+         for st in n.program_stages(ptr):
+@@ -181,15 +189,14 @@ class CReplay:
+             self.prog_names[ptr] = by_stage
+         except nvn_gpu.Skip as e:
+             b.skip(str(e)); info.status = 1
+-        except Exception as e:
+-            self.nvn.hz.log(f'[nvn] replay: program callback failed: {type(e).__name__}: {e}'); info.status = 1
++        except Exception as e: self.callback_failed('program', e); info.status = 1
+         return 0
+ 
+     def alpha_cb(self, ptr, module):
+         try:
+             key = self.prog_names.get(ptr, {}).get('ps')
+             module[0] = self.b.alpha_module(key) if key else 0
+-        except Exception as e: self.nvn.hz.log(f'[nvn] replay: alpha callback failed: {type(e).__name__}: {e}'); module[0] = 0
++        except Exception as e: self.callback_failed('alpha', e); module[0] = 0
+         return 0
+ 
+     def img_cb(self, ptr, out):
+@@ -198,7 +205,7 @@ class CReplay:
+             im = self.b.image_of(ptr, target=True)
+             info.id, info.w, info.h, info.depth, info.kind, info.layers = im['id'], im['w'], im['h'], int(im['depth']), im['kind'], im['layers']; info.status = 0
+         except nvn_gpu.Skip as e: self.b.skip(str(e)); info.status = 1
+-        except Exception as e: self.nvn.hz.log(f'[nvn] replay: image callback failed: {type(e).__name__}: {e}'); info.status = 1
++        except Exception as e: self.callback_failed('image', e); info.status = 1
+         return 0
+ 
+     def tex_cb(self, texpool, samppool, handle, tx_type, out):
+@@ -206,7 +213,7 @@ class CReplay:
+             self.b.fill_texture(out[0], texpool, samppool, handle, tx_type); return 0
+         except nvn_gpu.TypeMismatch: return 3   # the game binds another type of texture than the shader samples: C hands the draw to Python, which retranslates the shader
+         except nvn_gpu.Skip as e: self.b.skip(str(e)); return 1
+-        except Exception as e: self.nvn.hz.log(f'[nvn] replay: texture callback failed: {type(e).__name__}: {e}'); return 1
++        except Exception as e: self.callback_failed('texture', e); return 1
+ 
+     # ---- counters ----
+     def pull_stats(self):
+diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
+index 7b0791d..8b52d02 100644
+--- a/dm/tools/tests/test_horizon_gpu.py
++++ b/dm/tools/tests/test_horizon_gpu.py
+@@ -335,8 +335,9 @@ class Gpu(unittest.TestCase):
+         b.nvn.ghost = {7: {'d': types.SimpleNamespace(**self.RGBA8)}}   # nvnTextureFinalize moved it here
+         im = b.image_of(7, target=True)
+         self.assertEqual((im['w'], im['h']), (8, 4))
+-        b.forget(7)   # initialised again at that address: the image is looked for afresh, and freed since nothing else names it
++        b.nvn.o[7] = {'d': types.SimpleNamespace(**self.RGBA8)}; b.nvn.ghost.pop(7); b.forget(7)   # initialised again at that address (nvnTextureInitialize): the image is looked for afresh, and freed since nothing else names it
+         self.assertNotIn(7, b.images)
++        with self.assertRaisesRegex(hg.GpuError, 'freed'): self.gpu.read(im['id'], 8 * 4 * 4)
+ 
+     def test_a_triangle_fan_covers_a_convex_polygon(self):
+         at = self.prim_draw(6, [(-1, -1), (1, -1), (1, 1), (-1, 1)])   # a polygon is drawn as a fan
+diff --git a/dm/tools/tests/test_nvn_replay.py b/dm/tools/tests/test_nvn_replay.py
+new file mode 100644
+index 0000000..30bdaaa
+--- /dev/null
++++ b/dm/tools/tests/test_nvn_replay.py
+@@ -0,0 +1,327 @@
++"""nvn_replay.py and the images of nvn_gpu.py: what the replay in C keeps of a render target follows the texture the game initialises at its address, whenever a game's thread does it; a callback that fails is counted
++and not said for ever; an image there is no room for is not asked for at every binding; a library of another version is refused. The class that draws is skipped without libnx2linux_gpu.so (or with one of another
++version), glslc or a Vulkan 1.3 device; the others need none of them."""
++import ctypes as C
++import os, shlex, shutil, struct, subprocess, sys, tempfile, unittest
++from pathlib import Path
++from unittest import mock
++
++sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
++import horizon_gpu as hg
++import horizon_nvn as hn
++import nvn_gpu
++import nvn_rec
++import nvn_replay
++
++ROOT = Path(__file__).resolve().parents[4]   # the repository, when the engine is in its engine/ folder
++RGBA8 = 0x25   # NVN_FORMAT_RGBA8
++POOL, BUILDER, POOL_BUILDER, TEXPOOL, PROGRAM = 0x100, 0x200, 0x300, 0x400, 0x500
++TARGET, OTHER = 0x1000, 0x2000
++VERT = """#version 450
++void main() { gl_Position = vec4(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0, 0.0, 1.0); }
++"""
++FRAG = """#version 450
++layout(location=0) out vec4 o;
++void main() { o = vec4(0.0, 1.0, 0.0, 1.0); }
++"""
++
++
++class FakeHz:
++    """A guest memory that is all zeros"""
++    verbose_nvn = False
++    def __init__(self): self.logs = []
++    def rd(self, a, n): return bytes(n)
++    def log(self, m): self.logs.append(m)
++
++
++class FakeGpu:
++    """The library's images, by name and size only: refuses when `why` is set. during: called once inside image(), where the real call lets the other threads run"""
++    def __init__(self): self.asked, self.size, self.freed, self.why, self.during, self.uploads = 0, {}, [], None, None, []
++    def image(self, w, h, fmt, depth=1, layers=1, levels=1, kind=0):
++        self.asked += 1
++        if self.why: raise hg.GpuError(f'image {w}x{h}x{depth} layers {layers} levels {levels} format {fmt}: {self.why}')
++        f, self.during = self.during, None
++        if f: f()
++        self.size[self.asked] = (w, h); return self.asked
++    def image_free(self, i): self.freed.append(i)
++    def deswizzle(self, raw, row_bytes, rows, *a): return bytes(row_bytes * rows)
++    def upload(self, i, pixels, w, h, *a, **k): self.uploads.append(((w, h), self.size[i]))
++    def clear_color(self, i, *a, **k):
++        if i in self.freed: raise hg.GpuError('clear: the image was freed or never made')
++
++
++class Game:
++    """The NVN calls of a game that makes textures over a memory pool"""
++    def __init__(self, gpu):
++        self.hz = FakeHz(); self.n = hn.Nvn(self.hz); self.n.gpu = self.b = nvn_gpu.GpuBackend(self.n, gpu=gpu)
++        self.call('nvnMemoryPoolBuilderSetDefaults', POOL_BUILDER); self.call('nvnMemoryPoolBuilderSetStorage', POOL_BUILDER, 0x100000, 1 << 24); self.call('nvnMemoryPoolInitialize', POOL, POOL_BUILDER)
++        self.call('nvnTexturePoolInitialize', TEXPOOL, 0, 0, 4096)
++
++    def call(self, name, *args): hn.IMPL[name](self.n, list(args) + [0] * 8)
++
++    def texture(self, ptr, w, h, off=None):
++        """Initialises a texture object at ptr, over the pool's memory at off (None: no storage)"""
++        self.call('nvnTextureBuilderSetDefaults', BUILDER); self.call('nvnTextureBuilderSetSize2D', BUILDER, w, h); self.call('nvnTextureBuilderSetFormat', BUILDER, RGBA8)
++        if off is not None: self.call('nvnTextureBuilderSetStorage', BUILDER, POOL, off)
++        self.call('nvnTextureInitialize', ptr, BUILDER)
++
++    def register(self, i, ptr): self.call('nvnTexturePoolRegisterTexture', TEXPOOL, i, ptr, 0)
++
++
++def replay_without_library(game):
++    cr = nvn_replay.CReplay.__new__(nvn_replay.CReplay); cr.nvn, cr.b = game.n, game.b
++    return cr
++
++
++class Callbacks(unittest.TestCase):
++    def setUp(self): self.gpu = FakeGpu(); self.game = Game(self.gpu); self.cr = replay_without_library(self.game)
++
++    def bind(self, i): return self.cr.tex_cb(TEXPOOL, 0, i, 3, C.pointer(hg.Tex()))
++
++    def test_a_refused_image_is_said_a_few_times_with_the_librarys_reason_and_counted_every_time(self):
++        for i in range(200): self.game.texture(0x10000 + 0x100 * i, 16 + i, 16, off=0x1000 * i); self.game.register(i, 0x10000 + 0x100 * i)
++        self.gpu.why = 'the limit of 65535 images alive at once is reached'
++        self.assertEqual({self.bind(i) for i in range(200)}, {1})   # sizes differ, the reason is one
++        said = [m for m in self.game.hz.logs if 'texture callback failed' in m]
++        self.assertEqual(len(said), 3); self.assertIn('image 16x16x1', said[0]); self.assertIn('the limit of 65535 images alive', said[0]); self.assertIn('only counted', said[-1])
++        why = 'texture callback failed: the limit of 65535 images alive at once is reached'
++        self.assertEqual(self.game.b.coverage()['skipped'][why], 200); self.assertIn(why, self.game.b.coverage_text())
++        def later(why): self.gpu.why = why; self.game.n.stats['presents'] += 60   # when a refused texture is tried again
++        later('image memory: VkResult -2'); self.bind(0)   # another reason is said too
++        self.assertIn('VkResult -2', self.game.hz.logs[-1])
++        later(None); self.assertEqual(self.bind(0), 0)
++
++    def test_the_other_callbacks_and_errors_of_any_kind_are_counted_the_same_way(self):
++        self.game.b.image_of = lambda ptr, target=False: {}[ptr]   # a KeyError that names another address each time
++        for i in range(50):
++            info = nvn_replay.ImgInfo(); self.cr.img_cb(0x7000 + i, C.pointer(info)); self.assertEqual(info.status, 1)
++            module = nvn_replay.U32(7); self.cr.alpha_cb(i, C.pointer(module)); self.assertEqual(module.value, 0)   # prog_names is not there: an AttributeError
++        self.assertEqual(self.game.b.stats['skipped'], {'image callback failed: KeyError': 50, 'alpha callback failed: AttributeError': 50})
++        self.assertEqual(len(self.game.hz.logs), 6)
++
++    def test_c_is_told_when_the_texture_of_a_render_target_is_initialised_again_and_finds_the_new_description(self):
++        bumps = []
++        class Told:
++            def bump(_, which): bumps.append((which, self.game.n.o[TARGET]['d'].width, TARGET in self.game.b.images))
++        self.game.texture(TARGET, 64, 32, off=0); self.game.b.image_of(TARGET, target=True)
++        self.game.n.creplay = Told()
++        self.game.texture(TARGET, 128, 64, off=0)
++        self.assertEqual(bumps, [(2, 128, False)])      # the queue's thread that asks from here on gets the image of the new texture
++        self.assertEqual(self.game.b.image_of(TARGET, target=True)['w'], 128)
++
++    # ---- the queue's thread asks for images while a game's thread initialises textures: each test puts one of them in the middle of the other ----
++    def asked_by_c(self, ptr):
++        info = nvn_replay.ImgInfo(); self.assertEqual(self.cr.img_cb(ptr, C.pointer(info)), 0); return info
++
++    def test_a_texture_initialised_again_while_its_image_is_made(self):
++        for off in (0, None):   # an image other textures of that memory may share, and one that is this texture's alone
++            with self.subTest(off=off):
++                self.setUp(); bumps = []
++                class Told:
++                    def bump(_, which): bumps.append(which)
++                self.game.texture(TARGET, 64, 32, off=off); self.game.n.creplay = Told()
++                self.gpu.during = lambda: self.game.texture(TARGET, 128, 64, off=off)
++                info = self.asked_by_c(TARGET)
++                self.assertEqual((info.w, info.h), (128, 64))
++                self.assertEqual(bumps, [2])   # there was no image to forget yet, and C is told all the same: its answer is of before the bump, so it asks again
++                self.assertEqual(self.gpu.freed, [1])   # the image of the first description is nobody's
++                self.assertEqual(self.asked_by_c(TARGET).id, info.id); self.assertEqual(self.gpu.asked, 2)
++
++    def test_a_texture_initialised_again_each_time_its_image_is_made_is_left_out(self):
++        for off in (0, None):
++            with self.subTest(off=off):
++                self.setUp(); self.game.texture(TARGET, 64, 32, off=off); why = 'texture initialised again each time its image was made'
++                def again(): self.game.texture(TARGET, 64, 32, off=off); self.gpu.during = again
++                self.gpu.during = again; info = nvn_replay.ImgInfo(); self.cr.img_cb(TARGET, C.pointer(info))
++                self.assertEqual((info.status, self.gpu.asked), (1, self.game.b.IMAGE_TRIES)); self.assertEqual(self.gpu.freed, list(self.gpu.size))   # an end, and nothing left behind
++                self.game.b.clear(TARGET, (0.0, 0.0, 0.0, 1.0)); self.game.b.clear_depth(TARGET, 1.0, 1, 0, 0)
++                self.assertEqual(self.game.b.stats['skipped'], {why: 1, 'clear: ' + why: 2})
++                self.gpu.during = None; self.asked_by_c(TARGET)   # the next draw has it
++
++    def test_the_queue_asks_between_the_new_description_and_the_message(self):
++        case = self
++        class Between(dict):   # Nvn.ghost: nvnTextureInitialize takes the pointer out of it right after it put the new description in place
++            def pop(self, ptr, default=None): case.seen = case.game.b.image_of(ptr)['w']; return super().pop(ptr, default)
++        for off, new_off in ((0, 0x100000), (None, None)):
++            with self.subTest(off=off):
++                self.setUp(); self.game.texture(TARGET, 64, 64, off=off); self.game.b.image_of(TARGET); self.game.n.stats['presents'] += 1
++                self.game.n.ghost = Between()
++                self.game.n.hz.rd = lambda a, n: b'\1' * n   # the memory has other contents now, so the texture is read again
++                self.game.texture(TARGET, 2048, 1024, off=new_off)
++                self.assertEqual(self.seen, 2048)
++                im = self.game.b.image_of(TARGET); self.assertEqual((im['w'], self.gpu.size[im['id']]), (2048, (2048, 1024)))
++                self.assertNotIn(im['id'], self.gpu.freed); self.assertEqual(self.gpu.asked, 2)   # the message that comes after does not take the new image away
++                for region, size in self.gpu.uploads: self.assertLessEqual(region, size)
++
++    def test_an_image_other_textures_may_share_is_not_freed_while_it_is_put_in_place(self):
++        case = self
++        class Images(dict):   # GpuBackend.images: the texture is initialised again right after its image got there
++            def __setitem__(self, ptr, im):
++                super().__setitem__(ptr, im); again, case.again = case.again, None
++                if again: again()
++        self.game.b.images = Images(); self.again = lambda: self.game.texture(TARGET, 128, 64, off=0)
++        self.game.texture(TARGET, 64, 32, off=0); first = self.game.b.image_of(TARGET)['id']
++        self.assertEqual(self.gpu.freed, [])
++        self.assertEqual(self.game.b.image_of(TARGET)['w'], 128)
++        self.game.texture(OTHER, 64, 32, off=0); self.assertEqual(self.game.b.image_of(OTHER)['id'], first)   # another texture of that memory and size gets it, alive
++
++    def test_an_image_is_freed_while_other_textures_get_theirs(self):
++        self.game.texture(TARGET, 64, 32); self.game.texture(OTHER, 8, 8); first = self.game.b.image_of(TARGET)['id']; self.game.b.image_of(OTHER); turns = []
++        def other_thread(frame, event, arg):   # it runs once release() has begun to look through the images
++            if frame.f_code.co_name == '<genexpr>' and frame.f_back.f_code.co_name == 'release': turns.append(1); self.game.b.images[0x9000 + len(turns)] = {}
++        before = sys.gettrace(); sys.settrace(other_thread)
++        try: self.game.b.release(TARGET)
++        finally: sys.settrace(before)
++        self.assertTrue(turns); self.assertEqual(self.gpu.freed, [first])
++
++    def test_a_finalized_texture_is_known_at_every_moment(self):
++        self.game.texture(TARGET, 64, 32, off=0); seen = []
++        class Objects(dict):
++            def pop(o, *a): out = super().pop(*a); seen.append(self.game.b.texture(TARGET)); return out
++        self.game.n.o = Objects(self.game.n.o)
++        self.game.call('nvnTextureFinalize', TARGET)
++        self.assertEqual([t['w'] for t in seen], [64])
++
++    # ---- no room for an image ----
++    def test_a_refusal_is_remembered_until_something_changed(self):
++        FULL = 'image memory: VkResult -2'
++        self.game.texture(TARGET, 64, 32, off=0); self.game.register(0, TARGET); self.game.texture(OTHER, 8, 8); self.game.b.image_of(OTHER)
++        self.gpu.why, before = FULL, self.gpu.asked
++        def asks(what=lambda: None): what(); n = self.gpu.asked; self.assertEqual([self.bind(0) for _ in range(50)], [1] * 50); return self.gpu.asked - n
++        self.assertEqual(asks(), 1)
++        self.assertEqual(asks(), 0)
++        self.assertEqual(self.game.b.stats['skipped'][f'texture callback failed: {FULL}'], 100)   # each binding is counted with the reason all the same
++        self.assertEqual(asks(lambda: self.game.texture(TARGET, 32, 32, off=0)), 1)               # another texture, maybe a smaller one
++        self.assertEqual(asks(lambda: self.game.texture(OTHER, 8, 8)), 1)                         # it had an image of its own, which is freed
++        def presents(n): self.game.n.stats['presents'] += n
++        self.assertEqual(asks(lambda: presents(59)), 0)
++        self.assertEqual(asks(lambda: presents(1)), 1)                                            # another program may have given memory back
++        self.gpu.why = None; presents(60)
++        self.assertEqual(self.bind(0), 0); self.assertEqual(self.game.b.refused, {})
++
++    def test_a_clear_without_an_image_does_not_take_the_rest_of_the_submit_with_it(self):
++        self.game.texture(TARGET, 64, 32, off=0); self.game.texture(OTHER, 8, 8, off=0x10000)
++        self.game.b.image_of(OTHER, target=True); self.gpu.why = 'image memory: VkResult -2'
++        clear = ('clear', 0, (1.0, 0.0, 0.0, 1.0), 0xF)
++        self.game.n.run_submit([[('targets', [TARGET], TARGET, [], None), clear, ('cleards', 1.0, 1, 0, 0), ('targets', [OTHER], 0, [], None), clear]])
++        self.assertEqual(self.game.n.stats['clears'], 3)
++        self.assertEqual(self.game.b.stats['skipped']['clear: image memory: VkResult -2'], 2)
++
++    def test_the_image_of_a_texture_without_storage_is_freed_when_its_address_is_used_again(self):
++        self.game.texture(TARGET, 64, 32); first = self.game.b.image_of(TARGET, target=True)['id']
++        self.game.texture(TARGET, 64, 32)
++        self.assertEqual(self.gpu.freed, [first])
++        self.assertNotEqual(self.game.b.image_of(TARGET, target=True)['id'], first)
++
++
++class Library(unittest.TestCase):
++    """horizon_gpu.load: the library is checked before the device is opened"""
++    class Lib:
++        def __init__(self, abi=None):
++            if abi is not None: self.nx2gpu_abi = lambda: abi
++
++    def load(self, lib):
++        with mock.patch.object(hg, 'library_path', lambda: '/x/libnx2linux_gpu.so'), mock.patch.object(hg.C, 'CDLL', lambda path: lib): return hg.load()
++
++    def refusal(self, **env):
++        """What load() says with this environment, and the arguments of the command it gives"""
++        with mock.patch.dict(os.environ, env):
++            if 'NX2LINUX_GPU_LIB' not in env: os.environ.pop('NX2LINUX_GPU_LIB', None)
++            with self.assertRaises(hg.GpuError) as e: hg.load()
++        return str(e.exception), shlex.split(str(e.exception).split('`')[1])
++
++    def test_only_a_library_of_this_version_is_taken(self):
++        ours = self.Lib(hg.ABI); self.assertIs(self.load(ours), ours)
++        for lib, word in ((self.Lib(), 'older'), (self.Lib(hg.ABI - 1), 'older'), (self.Lib(hg.ABI + 1), 'newer')):
++            with self.assertRaises(hg.GpuError) as e: self.load(lib)
++            self.assertIn(f'/x/libnx2linux_gpu.so is {word} than this engine', str(e.exception)); self.assertIn(hg.build_command(), str(e.exception))
++
++    def test_the_command_builds_in_the_folder_the_library_is_looked_for_in(self):
++        """build-host without a folder builds in the repository: the next run would find the same old library"""
++        with tempfile.TemporaryDirectory() as d:
++            d = Path(d).resolve(); there = d / 'a folder'; there.mkdir(); bad = there / 'libnx2linux_gpu.so'; bad.write_text('no library')
++            os.symlink(bad, d / 'link.so')
++            for env, why, folder in ((dict(HOME=str(d)), 'not found', d / '.cache/nx2linux/build-host'), (dict(NX2LINUX_GPU_LIB=str(d / 'other/libnx2linux_gpu.so')), 'not found', d / 'other'),
++                                     (dict(NX2LINUX_GPU_LIB=os.path.relpath(bad)), 'cannot be loaded', there), (dict(NX2LINUX_GPU_LIB=str(d / 'link.so')), 'cannot be loaded', there)):
++                said, command = self.refusal(**env)
++                self.assertIn(why, said); self.assertEqual(command[0], 'python3'); self.assertEqual(command[2:], ['build-host', '--build-dir', str(folder)]); self.assertNotIn('and set', said)
++                self.assertTrue(command[1].endswith('linux/cli/nx2linux.py'))
++                if (ROOT / 'linux/cli').is_dir(): self.assertEqual(Path(command[1]), ROOT / 'linux/cli/nx2linux.py')   # from any folder
++            self.assertIn(f'and set NX2LINUX_GPU_LIB to {d}/libnx2linux_gpu.so', self.refusal(NX2LINUX_GPU_LIB=str(d / 'mine.so'))[0])   # the build does not make a file of that name
++
++    def test_a_run_stops_before_it_recompiles_anything(self):
++        with tempfile.TemporaryDirectory() as d:
++            for lib, why in ((Path(d) / 'absent.so', 'not found'), (Path(d) / 'text.so', 'cannot be loaded')):
++                if 'text' in lib.name: lib.write_text('no library')
++                for gpu, args, said in (('1', [], True), ('1', ['--build-only'], False), ('', [], False)):   # nothing is drawn: the library is not asked for
++                    r = subprocess.run([sys.executable, '-I', str(Path(hg.__file__).with_name('horizon_run.py')), '--modules', d, '--title', '0000000000000001', *args], capture_output=True, text=True, timeout=120,
++                                       env=dict(os.environ, NX2LINUX_GPU=gpu, NX2LINUX_GPU_LIB=str(lib)))
++                    self.assertEqual(r.returncode, 1); self.assertNotIn('Traceback', r.stderr)
++                    self.assertIn(why if said else 'module manifest not found', r.stderr); self.assertEqual('build-host' in r.stderr or 'cannot be loaded' in r.stderr, said)
++
++    def test_a_game_that_starts_its_graphics_without_a_gpu_ends_the_run(self):
++        """nvnBootstrapLoader is called by the guest through ctypes, which drops an exception: the game would go on with nothing drawn"""
++        code = f"""import sys; sys.path.insert(0, {str(Path(hg.__file__).parent)!r}); import horizon_nvn
++class Hz: display_factory = None; log = staticmethod(lambda m: print(m, flush=True))
++horizon_nvn.bootstrap_loader(Hz(), [0]); print('went on')"""
++        r = subprocess.run([sys.executable, '-I', '-c', code], capture_output=True, text=True, timeout=120, env=dict(os.environ, NX2LINUX_GPU='1', NX2LINUX_GPU_LIB='/nowhere/x.so'))
++        self.assertEqual(r.returncode, 3, r.stdout + r.stderr); self.assertIn('[RED] NX2LINUX_GPU=1, but there is no GPU to draw with: libnx2linux_gpu.so not found', r.stdout); self.assertNotIn('went on', r.stdout)
++
++
++def spirv(src, stage):
++    d = tempfile.mkdtemp()
++    try:
++        f = os.path.join(d, 's.' + stage)
++        with open(f, 'w') as fh: fh.write(src)
++        subprocess.run(['glslc', f, '-o', f + '.spv'], check=True, capture_output=True)
++        with open(f + '.spv', 'rb') as fh: return fh.read()
++    finally: shutil.rmtree(d)
++
++
++@unittest.skipUnless(hg.library_path() and shutil.which('glslc'), 'libnx2linux_gpu.so or glslc missing')
++class Draws(unittest.TestCase):
++    """The replay in C over the real library, with a program of two fixed shaders that paints its target green"""
++    @classmethod
++    def setUpClass(cls):
++        try: cls.gpu = hg.Gpu(software=os.environ.get('NX2LINUX_GPU') == 'soft')
++        except hg.GpuError as e: raise unittest.SkipTest(str(e))
++        cls.modules = cls.gpu.shader(spirv(VERT, 'vert')), cls.gpu.shader(spirv(FRAG, 'frag'))
++
++    def setUp(self):
++        self.game = Game(self.gpu); b = self.b = self.game.b
++        self.guest = C.CFUNCTYPE(C.c_void_p, C.c_uint64, C.c_uint64)(lambda a, n: None)
++        self.cr = self.game.n.creplay = nvn_replay.CReplay(self.game.n, b, nvn_rec.Recorder(self.gpu.lib, C.cast(self.guest, C.c_void_p)))
++        none = {'cbufs': [], 'sbufs': [], 'textures': [], 'images': []}
++        b.shaders = {'v': (self.modules[0], 'vs', none), 'p': (self.modules[1], 'ps', none)}; self.cr.stages_of = lambda ptr: {'vs': 'v', 'ps': 'p'}
++        self.cr.bump(0); self.cr.bump(1); self.cr.bump(2)   # the library is one for the process: what an earlier test told it is not this one's
++
++    def draw(self, ptr):
++        draw = nvn_replay.record(nvn_rec.OP_DRAW, 0, 4, 0, 3, 0, 0, 0, 0, 1)   # three vertices as triangles
++        self.game.n.run_submit([[('targets', [ptr], 0, [], None), ('program', PROGRAM, 0x1F), ('cstream', draw)]])
++
++    def pixels(self, ptr):
++        self.assertIn(ptr, self.b.images, 'C never asked for the image of the texture that is there now')
++        im = self.b.images[ptr]; return set(struct.iter_unpack('4B', self.gpu.read(im['id'], im['w'] * im['h'] * 4)))
++
++    def again(self, off):
++        """Draws into a texture, initialises another of another size at its address, and draws into that one"""
++        self.game.texture(TARGET, 16, 8, off); self.draw(TARGET); self.assertEqual(self.pixels(TARGET), {(0, 255, 0, 255)})
++        first = self.b.images[TARGET]; self.gpu_clear(first)
++        self.game.texture(TARGET, 32, 16, off); self.game.texture(OTHER, 32, 16, None if off is None else off + 0x10000)
++        self.gpu_clear(self.b.image_of(OTHER, target=True))   # an image made in between: it has the slot of the first one when that was freed
++        self.draw(TARGET)
++        self.assertEqual((self.pixels(TARGET), self.pixels(OTHER), self.b.images[TARGET]['w']), ({(0, 255, 0, 255)}, {(255, 0, 0, 255)}, 32))
++        return first
++
++    def gpu_clear(self, im): self.gpu.clear_color(im['id'], (1, 0, 0, 1))
++
++    def test_draws_go_to_the_texture_that_is_at_the_address_now_when_the_first_image_was_freed(self):
++        first = self.again(None)
++        with self.assertRaisesRegex(hg.GpuError, 'freed'): self.gpu.read(first['id'], 4)
++
++    def test_draws_go_to_the_texture_that_is_at_the_address_now_when_the_first_image_is_still_alive(self):
++        first = self.again(0x40000)
++        self.assertEqual(set(struct.iter_unpack('4B', self.gpu.read(first['id'], 16 * 8 * 4))), {(255, 0, 0, 255)})   # what was cleared stays: no draw went there
++
++
++if __name__ == '__main__': unittest.main()

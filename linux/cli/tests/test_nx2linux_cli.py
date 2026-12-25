@@ -3,6 +3,8 @@ import argparse
 import contextlib
 import io
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,97 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'linux' / 'cli'))
 
 import nx2linux
+
+
+class HostLibraries(unittest.TestCase):
+    def test_the_c_side_and_the_python_side_name_the_same_interface(self):
+        """A library of another version is refused by its number, so a change of the two sides raises both numbers. No library is needed to see that one was forgotten"""
+        for source, function, module in (('gpu.c', 'nx2gpu_abi', 'horizon_gpu.py'), ('svcsync.c', 'nx2sync_abi', 'horizon_sync.py')):
+            c = re.search(rf'^int {function}\(void\) {{ return (\d+); }}$', (ROOT / 'linux' / 'host' / source).read_text(), re.M)
+            python = re.search(r'^ABI = (\d+)', (ROOT / 'engine' / 'dm' / 'tools' / module).read_text(), re.M)
+            self.assertTrue(c and python, source)
+            self.assertEqual(c.group(1), python.group(1), f'{source} and {module}')
+
+
+@unittest.skipUnless(shutil.which('cmake'), 'cmake is not installed')
+class BuildHostFolder(unittest.TestCase):
+    """build-host in a folder that has a CMake cache already, with the real cmake on a project of one file"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.top = Path(self.tmp.name).resolve(); self.out = self.top / 'the libraries'
+        for name in ('one', 'two'): self.checkout(name)
+
+    def checkout(self, name, project='nx2linux_host'):
+        source = self.top / name / 'linux' / 'host'; source.mkdir(parents=True)
+        (source / 'lib.txt').write_text(name)
+        (source / 'CMakeLists.txt').write_text(f'cmake_minimum_required(VERSION 3.20)\nproject({project} LANGUAGES NONE)\nadd_custom_command(OUTPUT lib.txt COMMAND ${{CMAKE_COMMAND}} -E copy ${{CMAKE_CURRENT_SOURCE_DIR}}/lib.txt lib.txt)\nadd_custom_target(lib ALL DEPENDS lib.txt)\n')
+
+    def build(self, name, *args, out=None):
+        """The exit code, what build-host itself says, and the build type of the folder after it"""
+        quiet = lambda command, **kwargs: subprocess.run(command, cwd=self.top, text=True, capture_output=True)
+        with patch.object(nx2linux, 'ROOT', self.top / name), patch.object(nx2linux, 'run', quiet), contextlib.redirect_stderr(io.StringIO()) as said:
+            code = nx2linux.main(['build-host', '--build-dir', str(out or self.out), *args])
+        return code, said.getvalue(), nx2linux.cmake_cache(out or self.out).get('CMAKE_BUILD_TYPE')
+
+    def snapshot(self, folder):
+        """Every file and folder with its contents, mode and time"""
+        return {p.relative_to(folder): (p.stat().st_mode, p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None) for p in [folder, *folder.rglob('*')]}
+
+    def refused(self, name, *args, out=None):
+        """What build-host says of a folder it cannot build in, which stays byte for byte as it was"""
+        out = out or self.out; before = self.snapshot(out)
+        code, said, _ = self.build(name, *args, out=out)
+        self.assertEqual(code, 2); self.assertEqual(self.snapshot(out), before); self.assertIn('Nothing was changed', said)
+        return said
+
+    def test_a_folder_of_another_checkout_is_left_as_it_was_and_the_two_ways_out_work(self):
+        cli = self.top / 'one/linux/cli/nx2linux.py'; cli.parent.mkdir(); cli.touch()
+        self.assertEqual(self.build('one'), (0, '', 'Debug'))
+        said = self.refused('two', '--config', 'Release')
+        self.assertIn(f'by another checkout, for {self.top}/one/linux/host', said)
+        self.assertIn(f"python3 {cli} build-host --build-dir '{self.out}'", said); self.assertIn(f'delete the folder {self.out} yourself', said)
+        self.assertEqual(self.build('one'), (0, '', 'Debug'))
+        shutil.rmtree(self.out); self.assertEqual(self.build('two'), (0, '', 'Debug')); self.assertEqual((self.out / 'lib.txt').read_text(), 'two')
+
+    def test_a_sanitizer_folder_of_another_checkout_is_left_as_it_was(self):
+        subprocess.run(['cmake', '-S', self.top / 'one/linux/host', '-B', self.out, '-DNX2LINUX_SANITIZE=address,undefined', '-DCMAKE_C_COMPILER=clang'], check=True, capture_output=True)
+        for args in ((), ('--config', 'Debug')): self.refused('two', *args)
+        self.assertEqual(nx2linux.cmake_cache(self.out)['NX2LINUX_SANITIZE'], 'address,undefined')
+
+    def test_a_checkout_that_is_gone_is_not_a_way_out(self):
+        self.build('one'); shutil.rmtree(self.top / 'one')
+        said = self.refused('two'); self.assertNotIn('build from there', said); self.assertIn('delete the folder', said)
+
+    def test_a_folder_that_was_moved_or_copied(self):
+        self.build('one'); copy, moved = self.top / 'copy', self.top / 'moved'
+        shutil.copytree(self.out, copy); self.assertIn(f'was configured as {self.out}', self.refused('one', out=copy))
+        self.out.rename(moved); self.assertIn(f'was configured as {self.out}', self.refused('one', out=moved))
+
+    def test_a_folder_and_a_checkout_by_another_name_are_the_same(self):
+        (self.top / 'link').symlink_to(self.top / 'one'); (self.top / 'linked out').symlink_to(self.out); self.out.mkdir()
+        subprocess.run(['cmake', '-S', self.top / 'link/linux/host', '-B', self.top / 'linked out'], check=True, capture_output=True)
+        self.assertEqual(self.build('one')[:2], (0, '')); self.assertEqual(self.build('one', out=self.top / 'linked out')[:2], (0, ''))
+
+    def test_a_folder_that_holds_more_than_a_build_is_not_to_be_deleted(self):
+        inside = self.top / 'one/linux/host'
+        subprocess.run(['cmake', '-S', inside, '-B', inside], check=True, capture_output=True)
+        above = self.top / 'above'; (above / 'home').mkdir(parents=True); self.build('one', out=above)
+        copy = self.top / 'copy'; shutil.copytree(inside, copy)
+        for folder in (inside, copy, above):
+            with patch.dict(os.environ, HOME=str(above / 'home')): said = self.refused('two', out=folder)
+            self.assertNotIn('delete', said); self.assertIn('build in another folder', said)
+
+    def test_the_build_type_of_the_folder_is_kept(self):
+        self.assertEqual(self.build('one', '--config', 'Release')[2], 'Release')
+        self.assertEqual(self.build('one')[2], 'Release')
+        self.assertEqual(self.build('one', '--config', 'Debug')[2], 'Debug')
+        plain = self.top / 'plain'; subprocess.run(['cmake', '-S', self.top / 'one/linux/host', '-B', plain, '-DCMAKE_BUILD_TYPE='], check=True, capture_output=True)
+        self.assertEqual(nx2linux.cmake_cache(plain)['CMAKE_BUILD_TYPE'], ''); self.assertEqual(self.build('one', out=plain)[2], 'Debug')   # cmake by hand, without a type
+
+    def test_the_folder_of_another_project_is_left_to_cmake(self):
+        self.checkout('three', 'something_else'); self.build('three')
+        code, said, _ = self.build('one')
+        self.assertNotIn(code, (0, 2)); self.assertEqual(said, ''); self.assertEqual((self.out / 'lib.txt').read_text(), 'three')
 
 
 class CliTests(unittest.TestCase):

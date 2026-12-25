@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shikosu <teovidal01@gmail.com>
+Date: Fri, 25 Dec 2026 19:41:01 +0100
+Subject: [PATCH] linux/host: a colour state's logic operation is applied
+
+nvnColorStateSetLogicOp was recorded and never used, so every draw replaced what the target held. Xenoblade Chronicles 2 builds a list of light probes for each pixel with the operation OR, in a 640x360 target of two 32-bit integers: each probe adds its index and every other fragment adds 0. Without OR the last fragment replaced the list, and the indirect light of the first town was wrong.
+
+The operation goes to the pipeline from both replays, the one in C and the one in Python. COPY, the default, stays a plain draw. A field of the draw changes its meaning, so the interface of the GPU library goes to 3.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+Upstream-Status: fork-only
+Reason: The NVN replay of the Linux host, which exists only in this fork
+Issue: none (found in a run of Xenoblade Chronicles 2 on Linux)
+---
+ dm/tools/horizon_gpu.py            |  4 ++--
+ dm/tools/nvn_gpu.py                |  3 +++
+ dm/tools/tests/test_horizon_gpu.py | 18 ++++++++++++++++++
+ dm/tools/tests/test_nvn_rec.py     | 18 ++++++++++++++++++
+ 4 files changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
+index 54e420b7..bdd3e659 100644
+--- a/dm/tools/horizon_gpu.py
++++ b/dm/tools/horizon_gpu.py
+@@ -5,7 +5,7 @@ import os
+ import shlex
+ from pathlib import Path
+ 
+-ABI = 2   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
++ABI = 3   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
+ MAX_TARGETS = 8
+ EVENTS = {1: 'quit', 2: 'resize', 3: 'key_down', 4: 'key_up', 5: 'pad_added', 6: 'pad_removed', 7: 'pad_down', 8: 'pad_up', 9: 'pad_axis'}   # as horizon_display.EVENTS
+ 
+@@ -51,7 +51,7 @@ class Draw(C.Structure):
+                 ('blend', Blend * MAX_TARGETS),
+                 ('cull', C.c_uint32), ('front_face', C.c_uint32), ('polygon_mode', C.c_uint32), ('depth_test', C.c_uint32), ('depth_write', C.c_uint32), ('depth_func', C.c_uint32),
+                 ('depth_clamp', C.c_uint32), ('depth_neg_one', C.c_uint32),
+-                ('stencil_test', C.c_uint32), ('depth_bias_on', C.c_uint32), ('pad4', C.c_uint32), ('pad5', C.c_uint32),
++                ('stencil_test', C.c_uint32), ('depth_bias_on', C.c_uint32), ('logic_op', C.c_uint32), ('pad5', C.c_uint32),
+                 ('stencil_front', C.c_uint32 * 4), ('stencil_back', C.c_uint32 * 4), ('stencil_masks', C.c_uint32 * 6),
+                 ('blend_color', C.c_float * 4), ('depth_bias', C.c_float * 3), ('line_width', C.c_float),
+                 ('viewport', C.c_float * 4), ('depth_range', C.c_float * 2), ('scissor', C.c_int32 * 4),
+diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
+index 7efee3c2..62939c0e 100644
+--- a/dm/tools/nvn_gpu.py
++++ b/dm/tools/nvn_gpu.py
+@@ -9,6 +9,7 @@ from array import array
+ import horizon_gpu as hg
+ import nvn_layout
+ import nvn_spirv
++import nvn_state
+ 
+ # NVN format -> VkFormat (color). Same enum values as engine/dm/gfx/tex/nvn_fmt_mtl.c's table indexes
+ VK = dict(R8_UNORM=9, R8_SNORM=10, R8_UINT=13, R8_SINT=14, RG8_UNORM=16, RG8_SNORM=17, RG8_UINT=20, RG8_SINT=21, RGB8_UNORM=23, RGB8_SNORM=24, RGB8_UINT=27, RGB8_SINT=28,
+@@ -595,6 +596,8 @@ class GpuBackend:
+         # fixed-function state
+         st = state.get('states', {})
+         color, chmask, poly, ds = st.get('color', {}), st.get('chmask', {}), st.get('polygon', {}), st.get('depth_stencil', {})
++        lop = color.get('logic_op', nvn_state.LOGIC_OP_COPY)
++        d.logic_op = lop + 1 if lop != nvn_state.LOGIC_OP_COPY else 0   # the bits written are combined with the target's in place of blending
+         for i in range(len(rts)):
+             b = state.get('blends', {}).get(i)
+             en = color.get('blend_en', 0) >> i & 1
+diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
+index 54cdd56b..35aefbbd 100644
+--- a/dm/tools/tests/test_horizon_gpu.py
++++ b/dm/tools/tests/test_horizon_gpu.py
+@@ -571,6 +571,24 @@ class Gpu(unittest.TestCase):
+         call('nvnCommandBufferResetCounter', cb, 1); call('nvnCommandBufferReportCounter', cb, 1, 0x5000); submit()
+         self.assertEqual(struct.unpack('<Q', hz.rd(0x5000, 8))[0], SEEN)
+ 
++    def test_a_logic_operation_combines_the_bits_written_with_the_bits_of_the_target(self):
++        g = self.gpu
++        frag = '#version 450\nlayout(location=0) in vec4 v;\nlayout(location=0) out vec4 o;\nlayout(binding=1) uniform U { vec4 bits; } u;\nvoid main() { o = u.bits; }\n'   # a float output into an integer target, as the shader translator writes it: the bits go through
++        ps = g.shader(spirv(frag, 'frag'))
++        def write(image, words, op):
++            d = self.cover_draw(image); bits = ctypes.create_string_buffer(struct.pack('<4I', *words, 0, 0), 16)
++            d.ps, d.logic_op = ps, op; d.bufs[0] = hg.Buf(1, 0, 0, 0, ctypes.addressof(bits), 16)
++            self.assertEqual(g.draw(d), 0)
++        def texel(image): return struct.unpack('<2I', g.read(image, 64 * 64 * 8)[(32 * 64 + 32) * 8:][:8])
++        img = g.image(64, 64, 101)   # R32G32_UINT, the list of light probes of a pixel
++        OR, AND, XOR = 7 + 1, 1 + 1, 6 + 1
++        g.clear_color(img, None, bits=bytes(16))
++        write(img, (0x05, 0x10), OR); write(img, (0x0700, 0x20), OR); write(img, (0, 0), OR)   # an index in the next free byte, and a fragment that adds nothing
++        self.assertEqual(texel(img), (0x0705, 0x30))
++        write(img, (0xFF00, 0x10), AND); self.assertEqual(texel(img), (0x0700, 0x10))
++        write(img, (0x0100, 0x11), XOR); self.assertEqual(texel(img), (0x0600, 0x01))
++        write(img, (3, 4), 0); self.assertEqual(texel(img), (3, 4))   # no operation: the draw replaces
++
+     def test_a_view_swizzle_swaps_channels(self):
+         g = self.gpu
+         tex = g.image(2, 2, R8G8B8A8_UNORM)
+diff --git a/dm/tools/tests/test_nvn_rec.py b/dm/tools/tests/test_nvn_rec.py
+index 8992b775..85997069 100644
+--- a/dm/tools/tests/test_nvn_rec.py
++++ b/dm/tools/tests/test_nvn_rec.py
+@@ -135,5 +135,23 @@ class Native(unittest.TestCase):
+         self.assertEqual(state['states']['chmask']['mask'], 0xFFFFFF0F)
+         self.assertEqual(state['viewport'][0], (1.0, 2.0, 640.0, 360.0)); self.assertEqual(state['scissor'][0], (0, 0, 640, 360))
+ 
++    def test_a_draw_made_in_c_carries_the_logic_operation(self):
++        import nvn_replay, nvn_spirv
++        code = bytearray(0x100); code[:4] = nvn_spirv.SPH_MAGIC; struct.pack_into('<I', code, 0x30, 1 << 10)   # a vertex shader's header
++        nvn = types.SimpleNamespace(o={}, stats={'presents': 0}, device=0, apply_state=hn.Nvn.apply_state, hz=FakeHz(self.mem_c), program_stages=lambda ptr: [{'key': 'k'}], shader_bytes={'k': (bytes(0x880), bytes(code))})
++        backend = types.SimpleNamespace(shader_of=lambda key: (1, 'vs', {'cbufs': [], 'sbufs': [], 'textures': [], 'images': []}), skip=self.fail,
++                                        image_of=lambda ptr, target: {'id': 5, 'w': 64, 'h': 64, 'depth': False, 'kind': 0, 'layers': 1})
++        rp = nvn_replay.CReplay(nvn, backend, self.rec); rp.begin()
++        rp.apply_python(('program', 0x1000, 0x1F)); rp.apply_python(('targets', [0x5000], 0, [None], None))
++        seen = []; hook = nvn_replay.HOOK(lambda d: seen.append(horizon_gpu.Draw.from_address(d).logic_op))
++        self.rec.lib.nx2rep_hook(C.cast(hook, C.c_void_p).value)
++        try:
++            for op in (None, 7, 0, nvn_state.LOGIC_OP_COPY):   # nothing bound, OR, CLEAR, COPY
++                if op is not None: rp.apply_python(('bind_state', 'color', dict(nvn_state.COLOR.default(), logic_op=op)))
++                self.rec.reset(CB); self.call_c('nvnCommandBufferDrawArrays', [CB, 4, 0, 3]); self.rec.chunks = True
++                rp.run(self.rec.take(CB)[0][1], {})
++        finally: self.rec.lib.nx2rep_hook(None); self.rec.chunks = False
++        self.assertEqual(seen, [0, 8, 1, 0])   # the operation + 1, 0 for COPY
++
+ 
+ if __name__ == '__main__': unittest.main()

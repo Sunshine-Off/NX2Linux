@@ -13,12 +13,16 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_IMAGES 8192
+/* An image id is a slot of G.images (the low IMAGE_BITS bits) and how many images had that slot before (the bits above). The slot of a freed image is given out again, its id never is: whoever still holds the id of a
+ * freed image (the render targets nvnreplay.inc keeps, a draw one thread builds while another frees) finds no image, and not the one that lives in the slot now. */
+#define IMAGE_BITS 16
+#define MAX_IMAGES (1u << IMAGE_BITS)   /* 6 MB of table. A game's textures fill an 8 GB card long before that: what the driver refuses is said with its VkResult */
 #define MAX_SHADERS 16384
 #define RING_BYTES (192u << 20)
 #define STAGING_BYTES (96u << 20)
@@ -34,13 +38,14 @@ typedef struct { uint64_t key; VkImageView v; } View;
 typedef struct {
     VkImage image; VkDeviceMemory mem; uint32_t w, h, d, layers, levels; VkFormat format; VkImageAspectFlags aspect; int is3d, live, storage;
     View *views; uint32_t nviews, cviews;
+    uint32_t id, next_free;   /* a free slot: the id its next image gets, and the next free slot */
 } Image;
 typedef struct { VkShaderModule mod; int live; } Shader;
 typedef struct { uint64_t key; VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout set_layout; } Pipe;
 typedef struct { uint64_t key; VkSampler s; } Samp;
 
 static struct {
-    int open, clip_control, have_swapchain, wide_lines; float line_min, line_max;
+    int open, clip_control, have_swapchain, wide_lines, logic_ops; float line_min, line_max;
     pthread_mutex_t mu;
     VkInstance inst; VkPhysicalDevice phys; VkDevice dev; VkQueue queue; uint32_t family;
     VkPhysicalDeviceMemoryProperties mem;
@@ -48,14 +53,34 @@ static struct {
     VkCommandPool pool; VkCommandBuffer cb; VkFence fence; int recording, rendering;
     VkBuffer ring; VkDeviceMemory ring_mem; uint8_t *ring_ptr; uint64_t ring_off; VkDeviceSize ubo_align;
     VkBuffer stage; VkDeviceMemory stage_mem; uint8_t *stage_ptr;
-    Image *images; Shader *shaders; uint32_t nimages, nshaders;
+    Image *images; Shader *shaders; uint32_t nimages /* slots used so far */, free_image /* the first free slot, 0: none */, live_images, image_limit, nshaders;
     Pipe *pipes; uint32_t npipes, cpipes; Samp *samps; uint32_t nsamps, csamps;
-    uint32_t rt[MAX_TARGETS + 1], nrt, rt_depth; uint64_t rt_hash;
+    uint64_t rt_hash;   /* the targets of the open render pass, by their ids */
     PFN_vkCmdPushDescriptorSetKHR push;
     PFN_vkCmdBeginRendering begin_rendering; PFN_vkCmdEndRendering end_rendering;
     uint64_t draws, flushes, skipped;
     uint64_t cpipe_key[256]; VkPipeline cpipe[256]; VkPipelineLayout cpipe_layout[256]; uint32_t ncpipes;
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+/* The number of the interface, for horizon_gpu.py (ABI) to check before it opens the device. Raise both when a function or a structure of this library (gpu.c, nvnrec.c, nvnreplay.inc) changes, or what one
+ * of them means: a library built before a pull must not go on under the new Python */
+int nx2gpu_abi(void) { return 3; }
+
+/* The samples-passed counter of the queue (nvnCommandBufferResetCounter and ReportCounter with NVN_COUNTER_TYPE_SAMPLES_PASSED): a total that runs from a reset to the reports after it, over as many
+ * passes and submissions as the game puts between them. Occlusion queries count the draws. A query opens outside a render pass, so a reset or a report ends the pass, and it closes with the command
+ * buffer. What was asked is kept in order (events) and worked out when the submission has finished: the results wait in done until nx2gpu_samples_take fetches them.
+ * A game leaves out what a report calls hidden, so 0 is only said when everything was counted: when something was not (a draw the host skipped, a submission that failed, draws from before the counter
+ * was first used), the next report adds SAMPLES_SEEN, about a screen of 1280x720. */
+#define SAMPLE_QUERIES 1024
+#define SAMPLES_SEEN (1u << 20)
+enum { SAMPLES_RESET, SAMPLES_QUERY, SAMPLES_LOST, SAMPLES_REPORT };
+typedef struct { uint64_t kind, value; } SampleEvent;      /* value: the query, or the tag of the report */
+typedef struct { uint64_t tag, samples; } SampleReport;
+static struct {
+    VkQueryPool pool;   /* made when the game first uses the counter: draws are counted from there on */
+    int active /* a query is open in the command buffer */, precise, lost /* something since the last reset or report was not counted */; uint32_t nqueries; uint64_t total;
+    SampleEvent *events; uint32_t nevents, cevents; SampleReport *done; uint32_t ndone, cdone;
+} SC = { .lost = 1 };
 
 const char *nx2gpu_error(void) { return G.err; }
 const char *nx2gpu_name(void) { return G.name; }
@@ -131,6 +156,8 @@ int nx2gpu_open(int prefer_software)
     VkPhysicalDeviceFeatures avail; vkGetPhysicalDeviceFeatures(G.phys, &avail);
     f2.features.samplerAnisotropy = avail.samplerAnisotropy; f2.features.shaderFloat64 = avail.shaderFloat64; f2.features.shaderInt64 = avail.shaderInt64;
     f2.features.fragmentStoresAndAtomics = avail.fragmentStoresAndAtomics; f2.features.vertexPipelineStoresAndAtomics = avail.vertexPipelineStoresAndAtomics;
+    f2.features.occlusionQueryPrecise = avail.occlusionQueryPrecise; SC.precise = avail.occlusionQueryPrecise != 0;   /* without it a query only tells zero from not zero */
+    G.logic_ops = avail.logicOp != 0; f2.features.logicOp = avail.logicOp;
     G.wide_lines = avail.wideLines; f2.features.wideLines = avail.wideLines; f2.features.depthClamp = avail.depthClamp; f2.features.independentBlend = avail.independentBlend; f2.features.fillModeNonSolid = avail.fillModeNonSolid; f2.features.geometryShader = avail.geometryShader; f2.features.tessellationShader = avail.tessellationShader;
     f2.features.shaderStorageImageReadWithoutFormat = avail.shaderStorageImageReadWithoutFormat; f2.features.shaderStorageImageWriteWithoutFormat = avail.shaderStorageImageWriteWithoutFormat;
     f2.features.shaderTessellationAndGeometryPointSize = avail.shaderTessellationAndGeometryPointSize; f2.features.largePoints = avail.largePoints; f2.features.multiViewport = avail.multiViewport;
@@ -161,6 +188,7 @@ int nx2gpu_open(int prefer_software)
     if (make_buffer(STAGING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &G.stage, &G.stage_mem, &G.stage_ptr)) return -1;
     G.images = calloc(MAX_IMAGES, sizeof(Image)); G.shaders = calloc(MAX_SHADERS, sizeof(Shader));
     G.nimages = G.nshaders = 1;   /* id 0 is "none" */
+    G.image_limit = MAX_IMAGES - 1;
     G.open = 1;
     return 0;
 }
@@ -171,6 +199,7 @@ static int begin(void)
     VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(G.cb, &bi));
     G.recording = 1;
+    if (SC.pool) vkCmdResetQueryPool(G.cb, SC.pool, 0, SAMPLE_QUERIES);
     return 0;
 }
 
@@ -189,11 +218,58 @@ static void end_rendering(void)
     barrier_all();
 }
 
-/* Submits what was recorded and waits for it. wait / signal: the semaphores of a present (acquire, render finished), or NULL */
-static int submit_locked(VkSemaphore wait, VkSemaphore signal)
+/* One event at its place in the order. counted: what the queries of the submission counted, or NULL when that is not known */
+static void samples_apply(SampleEvent e, const uint64_t *counted)
 {
-    if (!G.recording) { G.ring_off = 0; return 0; }
+    switch (e.kind) {
+    case SAMPLES_RESET: SC.total = 0; SC.lost = 0; break;
+    case SAMPLES_QUERY: if (counted) SC.total += counted[e.value]; else SC.lost = 1; break;
+    case SAMPLES_LOST: SC.lost = 1; break;
+    case SAMPLES_REPORT:
+        if (SC.lost) { SC.total += SAMPLES_SEEN; SC.lost = 0; }   /* added to the total: a game that never resets takes the difference of two reports */
+        if (SC.ndone == SC.cdone) { SC.cdone = SC.cdone ? SC.cdone * 2 : 64; SC.done = realloc(SC.done, SC.cdone * sizeof *SC.done); }
+        SC.done[SC.ndone++] = (SampleReport){ e.value, SC.total };
+    }
+}
+
+/* With no query before it that is still to run, an event is worked out at once: nothing has to wait for the GPU */
+static void samples_event(uint64_t kind, uint64_t value)
+{
+    SampleEvent e = { kind, value };
+    if (!SC.nevents && kind != SAMPLES_QUERY) { samples_apply(e, NULL); return; }
+    if (kind == SAMPLES_LOST && SC.events[SC.nevents - 1].kind == SAMPLES_LOST) return;
+    if (SC.nevents == SC.cevents) { SC.cevents = SC.cevents ? SC.cevents * 2 : 64; SC.events = realloc(SC.events, SC.cevents * sizeof *SC.events); }
+    SC.events[SC.nevents++] = e;
+}
+
+/* Counting goes on in the draw about to be recorded (it has a query left: nx2gpu_draw flushes when there is none) */
+static void samples_start(void)
+{
+    if (!SC.pool || SC.active) return;
     end_rendering();
+    samples_event(SAMPLES_QUERY, SC.nqueries);
+    vkCmdBeginQuery(G.cb, SC.pool, SC.nqueries++, SC.precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    SC.active = 1;
+}
+
+static void samples_stop(void)
+{
+    if (!SC.active) return;
+    end_rendering();
+    vkCmdEndQuery(G.cb, SC.pool, SC.nqueries - 1); SC.active = 0;
+}
+
+/* The submission is over: ran, its fence has been waited for (the results are there, reading them does not wait); not ran, nothing its queries counted is known */
+static void samples_resolve(int ran)
+{
+    uint64_t n[SAMPLE_QUERIES];
+    if (SC.nqueries && ran) ran = vkGetQueryPoolResults(G.dev, SC.pool, 0, SC.nqueries, sizeof n, n, sizeof n[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+    for (uint32_t i = 0; i < SC.nevents; i++) samples_apply(SC.events[i], ran ? n : NULL);
+    SC.nevents = SC.nqueries = 0;
+}
+
+static int submit_recorded(VkSemaphore wait, VkSemaphore signal)
+{
     VK(vkEndCommandBuffer(G.cb));
     VkCommandBufferSubmitInfo cbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = G.cb };
     VkSemaphoreSubmitInfo ws = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = wait, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
@@ -204,9 +280,20 @@ static int submit_locked(VkSemaphore wait, VkSemaphore signal)
     VkResult w = vkWaitForFences(G.dev, 1, &G.fence, VK_TRUE, 8000000000ull);
     if (w != VK_SUCCESS) { G.open = 0; return fail(w == VK_TIMEOUT ? "the GPU did not finish in 8 s (hang), device dropped" : "vkWaitForFences", w); }
     VK(vkResetFences(G.dev, 1, &G.fence));
-    VK(vkResetCommandBuffer(G.cb, 0));
-    G.recording = 0; G.ring_off = 0; G.flushes++;
     return 0;
+}
+
+/* Submits what was recorded and waits for it. wait / signal: the semaphores of a present (acquire, render finished), or NULL */
+static int submit_locked(VkSemaphore wait, VkSemaphore signal)
+{
+    if (!G.recording) { G.ring_off = 0; return 0; }
+    end_rendering();
+    samples_stop();
+    int r = submit_recorded(wait, signal);
+    samples_resolve(!r);
+    /* What the driver refused is given up: a closed command buffer takes no more commands, and the next one starts the queries from the first. After a hang the GPU may still be at it, and it stays as it is */
+    if (G.open) { vkResetCommandBuffer(G.cb, 0); G.recording = 0; G.ring_off = 0; G.flushes += !r; }
+    return r;
 }
 
 static int flush_locked(void) { return submit_locked(VK_NULL_HANDLE, VK_NULL_HANDLE); }
@@ -214,6 +301,63 @@ static int flush_locked(void) { return submit_locked(VK_NULL_HANDLE, VK_NULL_HAN
 int nx2gpu_flush(void)
 {
     pthread_mutex_lock(&G.mu); int r = G.open ? flush_locked() : -1; pthread_mutex_unlock(&G.mu); return r;
+}
+
+/* A reset or a report, from the next draw on in a query of its own. -1: this counter cannot count, and the report says so its way (SAMPLES_SEEN) */
+static int samples_point(uint64_t kind, uint64_t tag)
+{
+    int r = 0, counting = G.open && SC.pool;   /* the draws before this point were counted */
+    if (!G.open) { r = -1; if (!G.err[0]) snprintf(G.err, sizeof G.err, "the device is not open"); }
+    else if (!SC.pool) {
+        VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = SAMPLE_QUERIES };
+        VkResult q = vkCreateQueryPool(G.dev, &qi, NULL, &SC.pool);
+        if (q != VK_SUCCESS) { SC.pool = VK_NULL_HANDLE; r = fail("vkCreateQueryPool", q); }
+        else if (G.recording) { end_rendering(); vkCmdResetQueryPool(G.cb, SC.pool, 0, SAMPLE_QUERIES); }
+    }
+    samples_stop();
+    if (!counting && kind == SAMPLES_REPORT) samples_event(SAMPLES_LOST, 0);
+    samples_event(kind, tag);
+    return r;
+}
+
+/* The counter goes back to zero at this point of the commands. 0, or -1 */
+int nx2gpu_samples_reset(void)
+{
+    pthread_mutex_lock(&G.mu); int r = samples_point(SAMPLES_RESET, 0); pthread_mutex_unlock(&G.mu); return r;
+}
+
+/* The counter's value at this point of the commands is asked for under a tag (the guest address it goes to). 0, or -1: it could not be counted, and the answer is there all the same */
+int nx2gpu_samples_report(uint64_t tag)
+{
+    pthread_mutex_lock(&G.mu); int r = samples_point(SAMPLES_REPORT, tag); pthread_mutex_unlock(&G.mu); return r;
+}
+
+/* The game made a draw at this point that was not drawn: what it would have counted is not known */
+void nx2gpu_samples_lost(void)
+{
+    pthread_mutex_lock(&G.mu); samples_event(SAMPLES_LOST, 0); pthread_mutex_unlock(&G.mu);
+}
+
+/* Runs what was recorded when a report waits for it. 1: it did, and waited for the GPU; 0: no report was waiting; -1: the submission failed (its reports have their answers) */
+int nx2gpu_samples_run(void)
+{
+    pthread_mutex_lock(&G.mu);
+    int r = 0;
+    for (uint32_t i = 0; i < SC.nevents && !r; i++) r = SC.events[i].kind == SAMPLES_REPORT;
+    if (r && flush_locked()) r = -1;
+    pthread_mutex_unlock(&G.mu);
+    return r;
+}
+
+/* The reports that have their answer, oldest first, as (tag, samples) pairs: at most cap pairs, the rest stays for the next call. How many */
+int nx2gpu_samples_take(uint64_t *out, uint32_t cap)
+{
+    pthread_mutex_lock(&G.mu);
+    uint32_t n = SC.ndone < cap ? SC.ndone : cap;
+    if (n) { memcpy(out, SC.done, n * sizeof *SC.done); memmove(SC.done, SC.done + n, (SC.ndone - n) * sizeof *SC.done); }
+    SC.ndone -= n;
+    pthread_mutex_unlock(&G.mu);
+    return (int)n;
 }
 
 uint32_t nx2gpu_shader(const void *spv, uint32_t bytes)
@@ -239,14 +383,41 @@ static VkImageAspectFlags aspect_of(VkFormat f)
     return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D16_UNORM ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
 }
 
+/* The image an id names, or NULL: 0, freed, or never made */
+static Image *image_at(uint32_t id) { Image *im = &G.images[id & (MAX_IMAGES - 1)]; return im->live && im->id == id ? im : NULL; }
+/* The same for a call that fails without it: the reason goes to nx2gpu_error. A device that was dropped keeps the reason it was dropped for */
+static Image *need_image(uint32_t id)
+{
+    Image *im = G.open ? image_at(id) : NULL;
+    if (G.open && !im) snprintf(G.err, sizeof G.err, "the image was freed or never made");
+    return im;
+}
+
+static void destroy_image(Image *im)
+{
+    for (uint32_t i = 0; i < im->nviews; i++) vkDestroyImageView(G.dev, im->views[i].v, NULL);
+    free(im->views); vkDestroyImage(G.dev, im->image, NULL); vkFreeMemory(G.dev, im->mem, NULL);   /* a null handle is ignored */
+}
+
+/* The most images that may be alive at once: sets it when n is not 0 (the tests), and returns it */
+uint32_t nx2gpu_image_limit(uint32_t n)
+{
+    pthread_mutex_lock(&G.mu);
+    if (n) G.image_limit = n < MAX_IMAGES ? n : MAX_IMAGES - 1;
+    n = G.image_limit;
+    pthread_mutex_unlock(&G.mu);
+    return n;
+}
+
 /* kind: 0 a 2D image (layers: array layers, a multiple of 6 may be sampled as a cube), 1 a 3D image (depth slices) */
 uint32_t nx2gpu_image(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, uint32_t levels, uint32_t format, int kind)
 {
     pthread_mutex_lock(&G.mu);
     uint32_t id = 0;
-    if (!G.open || G.nimages >= MAX_IMAGES) goto out;
-    Image *im = &G.images[G.nimages];
-    memset(im, 0, sizeof *im);
+    Image made = { 0 }, *im = &made;
+    if (!G.open) { if (!G.err[0]) snprintf(G.err, sizeof G.err, "the device is not open"); goto out; }
+    uint32_t slot = G.free_image ? G.free_image : G.nimages;
+    if (G.live_images >= G.image_limit || slot >= MAX_IMAGES) { snprintf(G.err, sizeof G.err, "the limit of %u images alive at once is reached", G.image_limit); goto out; }
     im->w = w; im->h = h; im->d = kind ? depth : 1; im->layers = kind ? 1 : (layers ? layers : 1); im->levels = levels ? levels : 1; im->format = (VkFormat)format; im->is3d = kind == 1;
     im->aspect = aspect_of(im->format);
     int depth_fmt = is_depth_format(im->format);
@@ -260,12 +431,13 @@ uint32_t nx2gpu_image(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, u
                              .mipLevels = im->levels, .arrayLayers = im->layers, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     VkResult r = vkCreateImage(G.dev, &ii, NULL, &im->image);
-    if (r != VK_SUCCESS) { fail("vkCreateImage", r); goto out; }
+    if (r != VK_SUCCESS) { fail("vkCreateImage", r); im->image = VK_NULL_HANDLE; goto out; }
     VkMemoryRequirements rq; vkGetImageMemoryRequirements(G.dev, im->image, &rq);
     int t = find_mem(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (t < 0) t = find_mem(rq.memoryTypeBits, 0);
     VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = rq.size, .memoryTypeIndex = (uint32_t)t };
-    if ((r = vkAllocateMemory(G.dev, &ai, NULL, &im->mem)) != VK_SUCCESS || (r = vkBindImageMemory(G.dev, im->image, im->mem, 0)) != VK_SUCCESS) { fail("image memory", r); goto out; }
+    if ((r = vkAllocateMemory(G.dev, &ai, NULL, &im->mem)) != VK_SUCCESS) { fail("image memory", r); im->mem = VK_NULL_HANDLE; goto out; }
+    if ((r = vkBindImageMemory(G.dev, im->image, im->mem, 0)) != VK_SUCCESS) { fail("vkBindImageMemory", r); goto out; }
     if (begin()) goto out;
     end_rendering();
     VkImageMemoryBarrier2 b = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_NONE, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -274,8 +446,10 @@ uint32_t nx2gpu_image(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, u
                                 .subresourceRange = { .aspectMask = im->aspect, .levelCount = VK_REMAINING_MIP_LEVELS, .layerCount = VK_REMAINING_ARRAY_LAYERS } };
     VkDependencyInfo dep = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b };
     vkCmdPipelineBarrier2(G.cb, &dep);
-    im->live = 1; id = G.nimages++;
+    if (slot == G.nimages) { G.nimages++; id = slot; } else { G.free_image = G.images[slot].next_free; id = G.images[slot].id; }
+    im->id = id; im->live = 1; G.images[slot] = made; G.live_images++;
 out:
+    if (!id && im->image) destroy_image(im);   /* a refusal leaves nothing behind */
     pthread_mutex_unlock(&G.mu);
     return id;
 }
@@ -308,12 +482,15 @@ static VkImageView view_of(Image *im, VkImageViewType type, uint32_t level, uint
 void nx2gpu_image_free(uint32_t id)
 {
     pthread_mutex_lock(&G.mu);
-    if (G.open && id && id < G.nimages && G.images[id].live) {
-        flush_locked();   /* nothing recorded may still use it */
-        Image *im = &G.images[id];
-        for (uint32_t i = 0; i < im->nviews; i++) vkDestroyImageView(G.dev, im->views[i].v, NULL);
-        free(im->views); vkDestroyImage(G.dev, im->image, NULL); vkFreeMemory(G.dev, im->mem, NULL);
-        memset(im, 0, sizeof *im);
+    Image *im = G.open ? image_at(id) : NULL;
+    if (im) {
+        int busy = flush_locked();   /* nothing recorded may still use it */
+        G.live_images--;
+        if (busy) im->live = 0;      /* the GPU did not take or finish the work: the image may be in use, it is left there and its slot with it */
+        else {
+            destroy_image(im); memset(im, 0, sizeof *im);
+            if (id + MAX_IMAGES > id) { im->id = id + MAX_IMAGES; im->next_free = G.free_image; G.free_image = id & (MAX_IMAGES - 1); }   /* else the slot had 65536 images: it is not used again */
+        }
     }
     pthread_mutex_unlock(&G.mu);
 }
@@ -340,19 +517,37 @@ int nx2gpu_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t row_bytes, uint3
 /* Pixels (tightly packed) into one level of one layer: the region x, y, z with size w, h, d. The data goes through the ring and the copy is recorded: no wait, the draws that follow see it */
 static uint64_t ring_alloc(uint64_t bytes, uint64_t align, uint8_t **ptr);
 
+/* Whether a region lies inside one level of one layer. A copy past the edge writes outside the image's memory. The mip of a block-compressed image may end inside a block: a region given in whole blocks is cut to the edge,
+ * as Vulkan asks for */
+static int region_fits(const Image *im, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t z, uint32_t *w, uint32_t *h, uint32_t d)
+{
+    if (level >= im->levels || (!im->is3d && layer >= im->layers)) return 0;
+    uint32_t mw = im->w >> level, mh = im->h >> level, md = im->d >> level, pad = is_compressed(im->format) ? 3 : 0;
+    if (!mw) mw = 1;
+    if (!mh) mh = 1;
+    if (!md) md = 1;
+    if ((uint64_t)x + *w > ((mw + pad) & ~pad) || (uint64_t)y + *h > ((mh + pad) & ~pad) || (uint64_t)z + d > md) return 0;
+    if (x + *w > mw && x < mw) *w = mw - x;
+    if (y + *h > mh && y < mh) *h = mh - y;
+    return 1;
+}
+
 int nx2gpu_upload(uint32_t id, const void *pixels, uint64_t bytes, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || bytes + 64 > RING_BYTES) goto out;
+    Image *im = need_image(id);
+    if (!im) goto out;
+    if (!d) d = 1;
+    if (!region_fits(im, level, layer, x, y, z, &w, &h, d)) { snprintf(G.err, sizeof G.err, "the region does not fit the image"); goto out; }
+    if (bytes + 64 > RING_BYTES) { snprintf(G.err, sizeof G.err, "the region is larger than the ring"); goto out; }
     if (begin()) goto out;
     end_rendering();
     uint8_t *p; uint64_t o = ring_alloc(bytes ? bytes : 4, 16, &p);
     if (o == UINT64_MAX) { if (flush_locked() || begin()) goto out; o = ring_alloc(bytes ? bytes : 4, 16, &p); if (o == UINT64_MAX) goto out; }
     memcpy(p, pixels, bytes);
-    Image *im = &G.images[id];
     VkBufferImageCopy c = { .bufferOffset = o, .imageSubresource = { .aspectMask = im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = level, .baseArrayLayer = im->is3d ? 0 : layer, .layerCount = 1 },
-                            .imageOffset = { (int32_t)x, (int32_t)y, (int32_t)z }, .imageExtent = { w, h, d ? d : 1 } };
+                            .imageOffset = { (int32_t)x, (int32_t)y, (int32_t)z }, .imageExtent = { w, h, d } };
     vkCmdCopyBufferToImage(G.cb, G.ring, im->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     barrier_all();
     r = 0;
@@ -366,10 +561,10 @@ int nx2gpu_copy_image(uint32_t src, uint32_t dst, uint32_t slevel, uint32_t slay
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || src >= G.nimages || dst >= G.nimages || !G.images[src].live || !G.images[dst].live || begin()) goto out;
+    Image *s = need_image(src), *d = need_image(dst);
+    if (!s || !d || begin()) goto out;
     end_rendering();
     barrier_all();
-    Image *s = &G.images[src], *d = &G.images[dst];
     VkImageCopy c = { .srcSubresource = { s->aspect, slevel, s->is3d ? 0 : slayer, 1 }, .srcOffset = { so[0], so[1], so[2] }, .dstSubresource = { d->aspect, dlevel, d->is3d ? 0 : dlayer, 1 },
                       .dstOffset = { dof[0], dof[1], dof[2] }, .extent = { ext[0], ext[1], ext[2] } };
     vkCmdCopyImage(G.cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -384,11 +579,12 @@ int nx2gpu_read(uint32_t id, void *out, uint64_t bytes)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || bytes > STAGING_BYTES) goto out;
+    Image *im = need_image(id);
+    if (!im) goto out;
+    if (bytes > STAGING_BYTES) { snprintf(G.err, sizeof G.err, "the region is larger than the staging buffer"); goto out; }
     if (begin()) goto out;
     end_rendering();
     barrier_all();
-    Image *im = &G.images[id];
     VkBufferImageCopy c = { .imageSubresource = { .aspectMask = im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 }, .imageExtent = { im->w, im->h, 1 } };
     vkCmdCopyImageToBuffer(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, G.stage, 1, &c);
     barrier_all();
@@ -405,11 +601,12 @@ int nx2gpu_read_region(uint32_t id, void *out, uint64_t bytes, uint32_t level, u
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || bytes > STAGING_BYTES) goto out;
+    Image *im = need_image(id);
+    if (!im) goto out;
+    if (bytes > STAGING_BYTES) { snprintf(G.err, sizeof G.err, "the region is larger than the staging buffer"); goto out; }
     if (begin()) goto out;
     end_rendering();
     barrier_all();
-    Image *im = &G.images[id];
     VkBufferImageCopy c = { .imageSubresource = { .aspectMask = im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = level, .baseArrayLayer = im->is3d ? 0 : layer, .layerCount = 1 },
                             .imageOffset = { x, y, z }, .imageExtent = { w, h, d ? d : 1 } };
     vkCmdCopyImageToBuffer(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, G.stage, 1, &c);
@@ -427,9 +624,9 @@ int nx2gpu_clear_color(uint32_t id, const float *rgba, uint32_t level, uint32_t 
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || begin()) goto out;
+    Image *im = need_image(id);
+    if (!im || begin()) goto out;
     end_rendering();
-    Image *im = &G.images[id];
     VkClearColorValue cv; memcpy(cv.float32, rgba, 16);
     VkImageSubresourceRange sr = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = level, .levelCount = nlevels ? nlevels : VK_REMAINING_MIP_LEVELS, .baseArrayLayer = im->is3d ? 0 : layer, .layerCount = nlayers ? nlayers : VK_REMAINING_ARRAY_LAYERS };
     vkCmdClearColorImage(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &sr);
@@ -444,11 +641,12 @@ int nx2gpu_clear_depth(uint32_t id, float depth, uint32_t stencil)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || begin()) goto out;
+    Image *im = need_image(id);
+    if (!im || begin()) goto out;
     end_rendering();
     VkClearDepthStencilValue cv = { depth, stencil };
-    VkImageSubresourceRange sr = { .aspectMask = G.images[id].aspect, .levelCount = VK_REMAINING_MIP_LEVELS, .layerCount = VK_REMAINING_ARRAY_LAYERS };
-    vkCmdClearDepthStencilImage(G.cb, G.images[id].image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &sr);
+    VkImageSubresourceRange sr = { .aspectMask = im->aspect, .levelCount = VK_REMAINING_MIP_LEVELS, .layerCount = VK_REMAINING_ARRAY_LAYERS };
+    vkCmdClearDepthStencilImage(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &sr);
     barrier_all();
     r = 0;
 out:
@@ -456,9 +654,10 @@ out:
     return r;
 }
 
+/* The sampler of a texture binding, made once for its filters, wrap modes and limits. Not once per image: a device has a limited number of samplers (4000 on NVIDIA) and this list is walked at every draw */
 static VkSampler sampler_for(const Nx2Tex *t)
 {
-    uint64_t key = fnv(1469598103934665603ull, t, sizeof *t);
+    uint64_t key = fnv(fnv(1469598103934665603ull, &t->min_filter, offsetof(Nx2Tex, view_type) - offsetof(Nx2Tex, min_filter)), &t->border, sizeof t->border);
     for (uint32_t i = 0; i < G.nsamps; i++) if (G.samps[i].key == key) return G.samps[i].s;
     VkSamplerCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = (VkFilter)t->mag_filter, .minFilter = (VkFilter)t->min_filter, .mipmapMode = (VkSamplerMipmapMode)t->mip_mode,
                                .addressModeU = (VkSamplerAddressMode)t->wrap_s, .addressModeV = (VkSamplerAddressMode)t->wrap_t, .addressModeW = (VkSamplerAddressMode)t->wrap_r,
@@ -470,6 +669,8 @@ static VkSampler sampler_for(const Nx2Tex *t)
     G.samps[G.nsamps++] = (Samp){ key, s };
     return s;
 }
+
+uint32_t nx2gpu_samplers(void) { return G.nsamps; }
 
 /* The descriptor set layout of a draw: one binding per buffer (uniform or storage) and per texture */
 static uint64_t layout_key(const Nx2Buf *bufs, uint32_t nb, const Nx2Tex *tex, uint32_t nt, const Nx2Img *imgs, uint32_t ni)
@@ -515,20 +716,20 @@ static int fill_writes(Nx2Buf *bufs, uint32_t nb, const Nx2Tex *tex, uint32_t nt
                                            .descriptorType = bufs[i].kind ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &bi[i] };
     }
     for (uint32_t i = 0; i < nt; i++) {
-        uint32_t id = tex[i].image;
-        if (id >= G.nimages || !G.images[id].live) return 1;
+        Image *im = image_at(tex[i].image);
+        if (!im) return 1;
         VkSampler s = sampler_for(&tex[i]);
         if (!s) return -1;
-        VkImageView v = view_of(&G.images[id], (VkImageViewType)tex[i].view_type, tex[i].base_level, tex[i].nlevels, tex[i].base_layer, tex[i].nlayers, tex[i].aspect ? 4 : 0, tex[i].swz);
+        VkImageView v = view_of(im, (VkImageViewType)tex[i].view_type, tex[i].base_level, tex[i].nlevels, tex[i].base_layer, tex[i].nlayers, tex[i].aspect ? 4 : 0, tex[i].swz);
         if (!v) return -1;
         ii[i] = (VkDescriptorImageInfo){ s, v, VK_IMAGE_LAYOUT_GENERAL };
         wr[nw++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = tex[i].binding, .descriptorCount = 1,
                                            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[i] };
     }
     for (uint32_t i = 0; i < ni; i++) {
-        uint32_t id = imgs[i].image;
-        if (id >= G.nimages || !G.images[id].live || !G.images[id].storage) return 1;
-        VkImageView v = view_of(&G.images[id], (VkImageViewType)imgs[i].view_type, imgs[i].level, 1, imgs[i].base_layer, imgs[i].nlayers, 0, NULL);
+        Image *im = image_at(imgs[i].image);
+        if (!im || !im->storage) return 1;
+        VkImageView v = view_of(im, (VkImageViewType)imgs[i].view_type, imgs[i].level, 1, imgs[i].base_layer, imgs[i].nlayers, 0, NULL);
         if (!v) return -1;
         ii[nt + i] = (VkDescriptorImageInfo){ VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL };
         wr[nw++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = imgs[i].binding, .descriptorCount = 1,
@@ -556,7 +757,7 @@ static Pipe *pipeline_for(const Nx2Draw *d, VkFormat color_fmt[MAX_TARGETS], VkF
     key = fnv(key, d->blend, sizeof(Nx2Blend) * d->ntargets);
     key = fnv(key, &d->cull, 8 * 4);
     key = fnv(key, &d->stencil_test, 2 * 4); key = fnv(key, d->stencil_front, 8 * 4);
-    { uint32_t rk[2] = { restarts(d, topology), d->rasterizer_discard }; key = fnv(key, rk, 8); }
+    { uint32_t rk[3] = { restarts(d, topology), d->rasterizer_discard, d->logic_op }; key = fnv(key, rk, 12); }
     for (uint32_t i = 0; i < G.npipes; i++) if (G.pipes[i].key == key) { *layout_out = G.pipes[i].layout; return &G.pipes[i]; }
 
     VkDescriptorSetLayout sl; VkPipelineLayout pl;
@@ -587,7 +788,7 @@ static Pipe *pipeline_for(const Nx2Draw *d, VkFormat color_fmt[MAX_TARGETS], VkF
     for (uint32_t i = 0; i < d->ntargets; i++)
         ba[i] = (VkPipelineColorBlendAttachmentState){ .blendEnable = d->blend[i].enable, .srcColorBlendFactor = d->blend[i].src_rgb, .dstColorBlendFactor = d->blend[i].dst_rgb, .colorBlendOp = d->blend[i].op_rgb,
                                                         .srcAlphaBlendFactor = d->blend[i].src_a, .dstAlphaBlendFactor = d->blend[i].dst_a, .alphaBlendOp = d->blend[i].op_a, .colorWriteMask = d->blend[i].mask };
-    VkPipelineColorBlendStateCreateInfo cbs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = d->ntargets, .pAttachments = ba };
+    VkPipelineColorBlendStateCreateInfo cbs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .logicOpEnable = d->logic_op && G.logic_ops, .logicOp = d->logic_op ? (VkLogicOp)(d->logic_op - 1) : VK_LOGIC_OP_COPY, .attachmentCount = d->ntargets, .pAttachments = ba };   /* with an operation Vulkan does not blend, as the hardware */
     VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_LINE_WIDTH };
     VkPipelineDynamicStateCreateInfo dy = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 8, .pDynamicStates = dyn };
     VkPipelineRenderingCreateInfo ri = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = d->ntargets, .pColorAttachmentFormats = color_fmt,
@@ -636,14 +837,14 @@ int nx2gpu_draw(const Nx2Draw *d)
     pthread_mutex_lock(&G.mu);
     int r = -1;
     VkFormat color_fmt[MAX_TARGETS], depth_fmt = VK_FORMAT_UNDEFINED;
-    uint32_t topo;
+    uint32_t topo; Image *targets[MAX_TARGETS], *depth = NULL;
     if (!G.open || !d->vs || d->vs >= G.nshaders || (d->ps && d->ps >= G.nshaders) || (d->tcs && d->tcs >= G.nshaders) || (d->tes && d->tes >= G.nshaders) || (d->gs && d->gs >= G.nshaders) || d->ntargets > MAX_TARGETS) goto out;
     if ((topo = topology_of(d->topology)) == UINT32_MAX) { G.skipped++; r = 1; goto out; }
     for (uint32_t i = 0; i < d->ntargets; i++) {
-        if (d->targets[i].image >= G.nimages || !G.images[d->targets[i].image].live) { G.skipped++; r = 1; goto out; }
-        color_fmt[i] = G.images[d->targets[i].image].format;
+        if (!(targets[i] = image_at(d->targets[i].image))) { G.skipped++; r = 1; goto out; }
+        color_fmt[i] = targets[i]->format;
     }
-    if (d->depth.image) { if (d->depth.image >= G.nimages || !G.images[d->depth.image].live) { G.skipped++; r = 1; goto out; } depth_fmt = G.images[d->depth.image].format; }
+    if (d->depth.image) { if (!(depth = image_at(d->depth.image))) { G.skipped++; r = 1; goto out; } depth_fmt = depth->format; }
     if (!d->ntargets && !d->depth.image) { G.skipped++; r = 1; goto out; }
     if (begin()) goto out;
 
@@ -653,7 +854,7 @@ int nx2gpu_draw(const Nx2Draw *d)
         for (uint32_t i = 0; i < d->nstreams; i++) need += d->streams[i].size + 16;
         for (uint32_t i = 0; i < d->nbufs; i++) need += d->bufs[i].size + G.ubo_align;
         if (need > RING_BYTES) { G.skipped++; r = 1; goto out; }
-        if (G.ring_off + need > RING_BYTES && (flush_locked() || begin())) goto out;
+        if ((G.ring_off + need > RING_BYTES || (SC.pool && !SC.active && SC.nqueries == SAMPLE_QUERIES)) && (flush_locked() || begin())) goto out;
     }
     uint64_t vb_off[16]; VkBuffer vbufs[16];
     for (uint32_t i = 0; i < d->nstreams; i++) {
@@ -710,6 +911,8 @@ int nx2gpu_draw(const Nx2Draw *d)
     Pipe *pipe = pipeline_for(d, color_fmt, depth_fmt, topo, &layout);
     if (!pipe) goto out;
 
+    samples_start();
+
     /* the render pass: kept open while consecutive draws share their targets */
     uint64_t rh = fnv(1469598103934665603ull, d->targets, sizeof(Nx2Target) * d->ntargets);
     rh = fnv(rh, &d->depth, sizeof(Nx2Target));
@@ -717,18 +920,17 @@ int nx2gpu_draw(const Nx2Draw *d)
         end_rendering();
         VkRenderingAttachmentInfo ca[MAX_TARGETS], da = { .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         for (uint32_t i = 0; i < d->ntargets; i++) {
-            Image *ti = &G.images[d->targets[i].image];
-            VkImageView v = view_of(ti, VK_IMAGE_VIEW_TYPE_2D, d->targets[i].level, 1, d->targets[i].layer, 1, 2, NULL);
+            VkImageView v = view_of(targets[i], VK_IMAGE_VIEW_TYPE_2D, d->targets[i].level, 1, d->targets[i].layer, 1, 2, NULL);
             if (!v) goto out;
             ca[i] = (VkRenderingAttachmentInfo){ .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE };
         }
         if (d->depth.image) {
-            VkImageView v = view_of(&G.images[d->depth.image], VK_IMAGE_VIEW_TYPE_2D, d->depth.level, 1, d->depth.layer, 1, 2, NULL);
+            VkImageView v = view_of(depth, VK_IMAGE_VIEW_TYPE_2D, d->depth.level, 1, d->depth.layer, 1, 2, NULL);
             if (!v) goto out;
             da = (VkRenderingAttachmentInfo){ .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE };
         }
-        const Nx2Target *t0 = d->ntargets ? &d->targets[0] : &d->depth;
-        uint32_t w = G.images[t0->image].w >> t0->level, h = G.images[t0->image].h >> t0->level;
+        const Image *im0 = d->ntargets ? targets[0] : depth; uint32_t level0 = d->ntargets ? d->targets[0].level : d->depth.level;
+        uint32_t w = im0->w >> level0, h = im0->h >> level0;
         if (!w) w = 1;
         if (!h) h = 1;
         VkRenderingInfo ri = { .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = { { 0, 0 }, { w, h } }, .layerCount = 1, .colorAttachmentCount = d->ntargets, .pColorAttachments = ca,
@@ -758,6 +960,7 @@ int nx2gpu_draw(const Nx2Draw *d)
     G.draws++;
     r = 0;
 out:
+    if (r) samples_event(SAMPLES_LOST, 0);
     pthread_mutex_unlock(&G.mu);
     return r;
 }
@@ -856,8 +1059,8 @@ int nx2gpu_present(uint32_t id)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || !W.open || id >= G.nimages || !G.images[id].live || is_depth_format(G.images[id].format)) goto out;
-    Image *im = &G.images[id];
+    Image *im = need_image(id);
+    if (!im || !W.open || is_depth_format(im->format)) goto out;
     int srgb = im->format == VK_FORMAT_R8G8B8A8_SRGB || im->format == VK_FORMAT_B8G8R8A8_SRGB;
     if ((!W.sc || W.srgb != srgb) && window_make_swapchain(srgb)) goto out;
     uint32_t idx = 0;
@@ -946,4 +1149,4 @@ out:
     return r;
 }
 
-void nx2gpu_stats(uint64_t *out) { out[0] = G.draws; out[1] = G.flushes; out[2] = G.skipped; out[3] = G.nimages; out[4] = G.nshaders; out[5] = G.npipes; }
+void nx2gpu_stats(uint64_t *out) { out[0] = G.draws; out[1] = G.flushes; out[2] = G.skipped; out[3] = G.live_images; out[4] = G.nshaders; out[5] = G.npipes; }

@@ -7,6 +7,7 @@
 
 int nx2gpu_draw(const Nx2Draw *d);
 int nx2gpu_flush(void);
+void nx2gpu_samples_lost(void);
 int nx2gpu_ring_read(uint64_t offset, void *out, uint64_t bytes);
 
 enum { OP_SAMP = 14, OP_IMG, OP_TEXPOOL, OP_SAMPPOOL, OP_MISC, OP_VIEWPORT_F };
@@ -59,7 +60,7 @@ static ProgCb cb_prog; static AlphaCb cb_alpha; static ImgCb cb_img; static TexC
 static uint32_t vk_format[256]; static int16_t blend_factor[0x65]; static uint8_t wrap_mode[8];
 static uint8_t support_buf[2048]; static uint32_t support_size, alpha_func_offset, alpha_ref_offset;
 static uint32_t depth_neg_one = 1;
-static uint64_t epoch_prog = 1, epoch_pool = 1, frame_no = 1;
+static uint64_t epoch_prog = 1, epoch_pool = 1, epoch_image = 1, frame_no = 1;
 static void (*draw_hook)(const Nx2Draw *);
 
 void nx2rep_callbacks(ProgCb p, AlphaCb a, ImgCb i, TexCb t) { cb_prog = p; cb_alpha = a; cb_img = i; cb_tex = t; }
@@ -67,7 +68,8 @@ void nx2rep_tables(const uint32_t *vk, const int16_t *bf, const uint8_t *wrap, c
     memcpy(vk_format, vk, sizeof vk_format); memcpy(blend_factor, bf, sizeof blend_factor); memcpy(wrap_mode, wrap, sizeof wrap_mode);
     support_size = ssize < sizeof support_buf ? ssize : sizeof support_buf; memcpy(support_buf, support, support_size); alpha_func_offset = afunc; alpha_ref_offset = aref;
 }
-void nx2rep_epoch(int which) { if (which == 0) __atomic_add_fetch(&epoch_prog, 1, __ATOMIC_RELAXED); else __atomic_add_fetch(&epoch_pool, 1, __ATOMIC_RELAXED); }
+// What Python told goes stale: 0 the programs, 1 the pools and their bindings, 2 the image a texture pointer stands for (a texture was initialised at an address, maybe one that held another)
+void nx2rep_epoch(int which) { __atomic_add_fetch(which == 0 ? &epoch_prog : which == 1 ? &epoch_pool : &epoch_image, 1, __ATOMIC_RELAXED); }
 void nx2rep_frame(uint64_t n) { frame_no = n; }
 void nx2rep_depth_mode(uint32_t neg_one) { depth_neg_one = neg_one; }
 void nx2rep_hook(void (*h)(const Nx2Draw *)) { draw_hook = h; }
@@ -84,7 +86,7 @@ void nx2rep_stats(uint64_t *out) {
 // ---- caches ----
 enum { PCAP = 8192, ICAP = 8192, TCAP = 32768 };
 static ProgInfo *prog_tab[PCAP];                                          // by program pointer
-static struct { uint64_t ptr; ImgInfo info; } img_tab[ICAP];
+static struct { uint64_t ptr, epoch; ImgInfo info; } img_tab[ICAP];     // by the pointer of a render target: as long as no texture is initialised again (epoch_image)
 typedef struct { uint64_t texpool, samppool, handle; uint32_t type; int used; int32_t status; uint64_t epoch, frame; Nx2Tex tex; } TexEnt;
 static TexEnt tex_tab[TCAP]; static uint32_t tex_used;
 
@@ -109,17 +111,16 @@ static ProgInfo *program_info(uint64_t ptr) {
 }
 
 static ImgInfo *image_info(uint64_t ptr) {
-    uint32_t i = hash64(ptr, 2) & (ICAP - 1);
-    for (uint32_t n = 0; n < ICAP; n++, i = (i + 1) & (ICAP - 1)) {
-        if (img_tab[i].ptr == ptr) return &img_tab[i].info;
-        if (!img_tab[i].ptr) {
-            ImgInfo info; memset(&info, 0, sizeof info); st_img_cb++;
-            info.status = cb_img ? cb_img(ptr, &info) : 1;
-            if (info.status) { static ImgInfo bad; bad = info; return &bad; }   // not kept: the next draw asks again
-            img_tab[i].ptr = ptr; img_tab[i].info = info; return &img_tab[i].info;
-        }
-    }
-    return NULL;
+    static ImgInfo unkept;
+    uint64_t ep = __atomic_load_n(&epoch_image, __ATOMIC_RELAXED);
+    uint32_t i = hash64(ptr, 2) & (ICAP - 1), n = 0;
+    while (n < ICAP && img_tab[i].ptr && img_tab[i].ptr != ptr) { n++; i = (i + 1) & (ICAP - 1); }
+    if (n < ICAP && img_tab[i].ptr && img_tab[i].epoch == ep) return &img_tab[i].info;
+    ImgInfo info; memset(&info, 0, sizeof info); st_img_cb++;
+    info.status = cb_img ? cb_img(ptr, &info) : 1;
+    if (info.status || n == ICAP) { unkept = info; return &unkept; }   // not kept: the next draw asks again
+    img_tab[i].ptr = ptr; img_tab[i].epoch = ep; img_tab[i].info = info;
+    return &img_tab[i].info;
 }
 
 static TexEnt *texture_binding(uint64_t texpool, uint64_t samppool, uint64_t handle, uint32_t type) {
@@ -231,7 +232,11 @@ static int seen_before(uint32_t *seen, uint32_t *n, uint32_t b) {   // a binding
     return 0;
 }
 
-static int skip(int why) { st_skip[why]++; return 0; }
+static int skip(int why) {
+    st_skip[why]++;
+    if (why != SK_EMPTY && why != SK_NO_ALPHA) nx2gpu_samples_lost();   // a draw of the game is missing: a report must not take what it covers for hidden
+    return 0;
+}
 
 // The bytes of a range of the game's memory, in place: size limited, an empty range is not an error (the shader reads zeros)
 static int guest_span(uint64_t addr, uint64_t size, uint64_t limit, const uint8_t **out, uint64_t *got) {
@@ -296,6 +301,7 @@ static int do_draw(const uint64_t *r) {
     if (!have_extent) return skip(SK_NO_TARGET) + 1;
 
     // fixed-function state
+    { uint32_t lop = RS.color >> 8 & 15; d.logic_op = lop != 3 ? lop + 1 : 0; }   // 3: COPY
     for (uint32_t i = 0; i < nrts; i++) {
         uint32_t en = RS.color >> i & 1 & (i < 8), m = RS.chmask >> (4 * i) & 0xF; Nx2Blend *bl = &d.blend[i];
         bl->mask = m;

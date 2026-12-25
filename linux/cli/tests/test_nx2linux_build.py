@@ -154,6 +154,100 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(json.loads((out / f'{fx.TITLE_ID:016x}' / 'build.json').read_text())['steps']['recompile']['cache'].endswith('aot-cache'), True)
 
 
+@unittest.skipUnless((nb.TOOLS / 'horizon_game.py').is_file(), 'engine/ is not synced (python3 tools/engine.py sync)')
+class LoadOrder(unittest.TestCase):
+    """The order of the modules a build is made for. The modules are manifests with made-up hashes, the profile is written by the test, the recompilation is stubbed"""
+    TITLE = '0100ffff00010000'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='nx2linux-order-')); self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = patch.dict(os.environ, {'DM_GAMES_DIR': str(self.tmp / 'games')}); env.start(); self.addCleanup(env.stop)
+
+    def profile(self, modules):
+        d = self.tmp / 'games' / self.TITLE.upper(); d.mkdir(parents=True, exist_ok=True)
+        (d / 'game.tsv').write_text(f'title_id\t{self.TITLE}\nname\tA test\nmodules\t{modules}\n')
+
+    def build(self, *modules, title=TITLE, state=None):
+        """(events, the --order the recompilation got or None when it did not run, the state) of the last two steps over these extracted modules"""
+        events, orders = [], []
+        b = nb.Build(nb.Options(nsp=self.tmp / 'g.nsp', keys=self.tmp / 'prod.keys', cache=self.tmp / 'cache'), events.append)
+        b.root = self.tmp / 'build'; (b.root / 'modules').mkdir(parents=True, exist_ok=True)
+        for f in (b.root / 'modules').iterdir(): f.unlink()
+        for m in modules: (b.root / 'modules' / f'{m}.manifest.json').write_text(json.dumps({'name': m, 'elf': f'{m}.elf', 'sha256': f'hash of {m}', 'build_id': m}))
+        if state: b.state = state
+        b.state['title_id'] = title; b.state['steps']['modules'] = {'inputs': {}, 'order': sorted(modules)}   # as run_modules writes it: the order of the files
+        class P:
+            stdout = iter(()); returncode = 0
+            def wait(self): return 0
+        real = nb.subprocess.Popen
+        def popen(cmd, **kw):
+            if '--build-only' not in cmd: return real(cmd, **kw)
+            orders.append(cmd[cmd.index('--order') + 1]); return P()
+        b.run_manifest()
+        with patch.object(nb.subprocess, 'Popen', side_effect=popen): b.run_recompile()
+        return events, orders[0] if orders else None, json.loads((b.root / 'build.json').read_text())
+
+    @staticmethod
+    def said(events): return ' '.join(e.get('note', '') for e in events if e['step'] == 'recompile' and e['status'] in ('done', 'skipped'))
+
+    def test_the_order_is_the_profiles(self):
+        self.profile('main subsdk0 sdk')
+        events, order, state = self.build('main', 'sdk', 'subsdk0')
+        self.assertEqual(order, 'main,subsdk0,sdk'); self.assertEqual(self.said(events), '')
+        self.assertEqual(state['steps']['recompile']['inputs']['order'], ['main', 'subsdk0', 'sdk'])
+
+    def test_a_game_of_the_engines_profiles(self):
+        self.assertEqual(self.build('main', 'sdk', 'subsdk0', title='0100e95004038000')[1], 'main,subsdk0,sdk')
+
+    @unittest.skipIf(nx2linux.missing_worker_modules(nx2linux.worker_python()), 'the worker Python lacks capstone, unicorn or lz4 (tools/setup_toolchain.sh)')
+    def test_it_is_the_order_a_plain_run_takes(self):
+        self.profile('main subsdk1 subsdk0 sdk')
+        order = self.build('main', 'sdk', 'subsdk0', 'subsdk1')[1]
+        run = nb.subprocess.run([nx2linux.worker_python(), '-I', str(nb.TOOLS / 'horizon_run.py'), '--modules', str(self.tmp / 'build' / 'modules'), '--title', self.TITLE, '--build-only', '--cache', str(self.tmp / 'c')],
+                                capture_output=True, text=True, timeout=120)   # it stops at the made-up manifests, after it said the order
+        self.assertIn(f'modules {order}\n', run.stdout, run.stderr); self.assertEqual(order, 'main,subsdk1,subsdk0,sdk')
+
+    def test_a_module_the_profile_does_not_load_is_left_out_and_named(self):
+        self.profile('main sdk')
+        events, order, _ = self.build('main', 'sdk', 'subsdk0')
+        self.assertEqual(order, 'main,sdk'); self.assertIn('not compiled: subsdk0', self.said(events)); self.assertNotIn('--order', self.said(events))
+
+    def test_a_module_the_package_lacks_is_named_with_the_order_a_run_needs(self):
+        self.profile('main subsdk0 sdk')
+        events, order, _ = self.build('main', 'sdk')
+        self.assertEqual(order, 'main,sdk'); self.assertIn('loads subsdk0 too', self.said(events)); self.assertIn('--order main,sdk', self.said(events))
+
+    def test_without_a_profile_every_module_is_compiled_and_a_run_that_would_load_fewer_is_told(self):
+        events, order, _ = self.build('main', 'sdk', 'subsdk0')
+        self.assertEqual(order, 'main,sdk,subsdk0'); self.assertEqual(self.said(events), '')
+        events, order, _ = self.build('main', 'sdk', 'subsdk0', 'subsdk1', 'subsdk2')
+        self.assertEqual(order, 'main,sdk,subsdk0,subsdk1,subsdk2')
+        self.assertIn('--order main,sdk,subsdk0,subsdk1,subsdk2', self.said(events)); self.assertIn('a run loads main, sdk, subsdk0 by itself', self.said(events))
+
+    def test_a_profile_without_modules_leaves_nothing_out(self):
+        self.profile('')
+        events, order, _ = self.build('main', 'sdk')
+        self.assertEqual(order, 'main,sdk'); self.assertIn('--order main,sdk', self.said(events))
+
+    def test_a_build_for_another_order_is_not_up_to_date(self):
+        def before_the_fix(state): state['steps']['recompile']['inputs'].pop('order', None); return state
+        self.profile('main subsdk0 sdk')
+        modules = ('main', 'sdk', 'subsdk0')
+        state = self.build(*modules)[2]
+        events, order, state = self.build(*modules, state=state)
+        self.assertIsNone(order); self.assertEqual(events[-1]['status'], 'skipped')
+        self.assertEqual(self.build(*modules, state=before_the_fix(state))[1], 'main,subsdk0,sdk')   # it was made for main,sdk,subsdk0
+        self.profile('main sdk subsdk0')   # the profile changed
+        _, order, state = self.build(*modules, state=json.loads((self.tmp / 'build' / 'build.json').read_text()))
+        self.assertEqual(order, 'main,sdk,subsdk0')
+        self.assertIsNone(self.build(*modules, state=before_the_fix(state))[1])                      # made for the right one: still good
+
+    def test_a_profile_that_cannot_be_read_stops_the_build(self):
+        self.profile('main'); (self.tmp / 'games' / self.TITLE.upper() / 'game.tsv').write_text('title_id\tnot a number\n')
+        with self.assertRaises(nb.BuildError) as e: self.build('main')
+        self.assertIn('load order', str(e.exception)); self.assertEqual(e.exception.step, 'recompile')
+
+
 class Failures(unittest.TestCase):
     def test_no_package(self):
         rc, _, err = cli('build'); self.assertEqual(rc, 2); self.assertIn('build-host', err)

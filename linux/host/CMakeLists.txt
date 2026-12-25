@@ -117,6 +117,40 @@ if(BUILD_TESTING)
     target_link_libraries(nx2linux_presentmode_test PRIVATE nx2linux_gpu)
     add_test(NAME nx2linux_presentmode COMMAND nx2linux_presentmode_test)
 
+    # the images of libnx2linux_gpu.so: their slots are used again, their ids are not
+    set(NX2LINUX_SAMPLED_SHADER "${NX2LINUX_SHADER_DIR}/sampled.frag.spv")
+    add_custom_command(
+        OUTPUT "${NX2LINUX_SAMPLED_SHADER}"
+        COMMAND "${GLSLC_EXECUTABLE}" -fshader-stage=fragment
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/sampled.frag"
+                -o "${NX2LINUX_SAMPLED_SHADER}"
+        DEPENDS tests/sampled.frag
+        VERBATIM
+    )
+    add_custom_target(nx2linux_test_shaders DEPENDS "${NX2LINUX_SAMPLED_SHADER}")
+    add_executable(nx2linux_gpu_images_test tests/test_gpu_images.c)
+    add_dependencies(nx2linux_gpu_images_test nx2linux_shaders nx2linux_test_shaders)
+    target_compile_features(nx2linux_gpu_images_test PRIVATE c_std_11)
+    target_compile_options(nx2linux_gpu_images_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_include_directories(nx2linux_gpu_images_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(nx2linux_gpu_images_test PRIVATE NX2LINUX_SHADER_DIR="${NX2LINUX_SHADER_DIR}")
+    target_link_libraries(nx2linux_gpu_images_test PRIVATE nx2linux_gpu Vulkan::Vulkan ${CMAKE_DL_LIBS})
+    set_target_properties(nx2linux_gpu_images_test PROPERTIES ENABLE_EXPORTS ON)   # its vkCreateImage and others stand in front of the driver's
+    add_test(NAME nx2linux_gpu_images COMMAND nx2linux_gpu_images_test)
+    set_tests_properties(nx2linux_gpu_images PROPERTIES SKIP_RETURN_CODE 77)
+
+    # the samples-passed counter of libnx2linux_gpu.so: what a report says when the host counted, and when it could not
+    add_executable(nx2linux_gpu_samples_test tests/test_gpu_samples.c)
+    add_dependencies(nx2linux_gpu_samples_test nx2linux_shaders)
+    target_compile_features(nx2linux_gpu_samples_test PRIVATE c_std_11)
+    target_compile_options(nx2linux_gpu_samples_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_include_directories(nx2linux_gpu_samples_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(nx2linux_gpu_samples_test PRIVATE NX2LINUX_SHADER_DIR="${NX2LINUX_SHADER_DIR}")
+    target_link_libraries(nx2linux_gpu_samples_test PRIVATE nx2linux_gpu Vulkan::Vulkan ${CMAKE_DL_LIBS})
+    set_target_properties(nx2linux_gpu_samples_test PROPERTIES ENABLE_EXPORTS ON)   # its vkQueueSubmit2 and others stand in front of the driver's
+    add_test(NAME nx2linux_gpu_samples COMMAND nx2linux_gpu_samples_test)
+    set_tests_properties(nx2linux_gpu_samples PROPERTIES SKIP_RETURN_CODE 77)
+
     add_executable(nx2linux_vulkan_test tests/test_vulkan_renderer.c)
     target_compile_features(nx2linux_vulkan_test PRIVATE c_std_11)
     target_compile_options(nx2linux_vulkan_test PRIVATE -Wall -Wextra -Wpedantic)
