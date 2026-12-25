@@ -42,6 +42,13 @@ list of what the fork carries and why is one command, and it should keep shrinki
 
 `platforms.tsv` gives every patch a class: `common` (useful to Apple and Linux), `apple` or `linux`, with a one line note. The class is a review aid for splitting the series and for choosing what to send to seedds/nxnative. `python3 tools/patch_platforms.py check` fails when a patch has no row, a row has no patch or a class is unknown (`tools/tests/test_patch_platforms.py` runs it). `python3 tools/patch_platforms.py summary` counts the classes and lists the common patches not yet forwarded. `python3 tools/patch_platforms.py lists` writes `series.common`, `series.apple` and `series.linux` (the series order, one class each), and `check` fails when they are stale or when a patch changes a file that an earlier patch of another, non common class changed (it could not be applied alone). Existing overlaps are listed in `platform-overlaps.tsv`. `series` stays the one ordered list that `sync` applies. Add a row, run `lists`, and review any new overlap when `export` adds a patch. The class comes from the paths a patch touches, and a note says when it is ambiguous.
 
+## The Linux patches of this fork
+
+This repository is Sunshine-Off/NX2Linux. Its Linux x86_64 port is carried as patches here, after NX2Apple's own series in `series`. The next section comes from
+NX2Apple and does not apply to them. An engine change for Linux is a patch in a pull request to this repository, with `Upstream-Status: fork-only`
+and a row of class `linux` (or `common`) in `platforms.tsv`. Nothing of this fork goes to seedds/nxnative. NX2Apple's patches are taken
+unchanged at each update, never edit them here.
+
 ## Maintainers only, upstream for everyone else
 
 We no longer take patches for the nxnative engine here. Send engine fixes (`dm/`, `scripts/`, `ref/`), game profiles
