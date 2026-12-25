@@ -168,5 +168,39 @@ class ExtractAndSmokeTests(unittest.TestCase):
             self.assertEqual(nx2linux.smoke(args), 2)
 
 
+class DotnetFailureTests(unittest.TestCase):
+    """application_ids with a fake `dotnet` first on PATH: no .NET and no network needed"""
+    def message(self, output, code=1):
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = Path(temporary) / 'dotnet'
+            (Path(temporary) / 'output').write_text(output)
+            fake.write_text(f'#!/bin/sh\ncat "{temporary}/output"\nexit {code}\n')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'PATH': temporary + os.pathsep + os.environ['PATH']}), \
+                    self.assertRaises(nx2linux.PackageError) as raised:
+                nx2linux.application_ids(Path('prod.keys'), Path('game.nsp'))
+        self.assertEqual(raised.exception.code, code)
+        return str(raised.exception)
+
+    def test_a_build_failure_shows_the_errors_and_does_not_blame_the_package(self):
+        line = '/x/nx_extract.csproj : error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json.'
+        more = ''.join(f'/x/P.cs({n},1): error CS000{n}: broken [/x/nx_extract.csproj]\n' for n in range(1, 9))
+        text = self.message(f'{line} [/x/nx_extract.csproj]\n{line}\n{more}\nThe build failed. Fix the build errors and run again.\n')
+        self.assertIn('nx_extract could not be built or started', text)
+        self.assertEqual(text.count('error NU1301'), 1)
+        self.assertEqual(sum('error ' in row for row in text.splitlines()), 5)
+        self.assertIn('needs the network', text)
+        self.assertNotIn('--keys', text)
+        self.assertNotIn('cannot be read', text)
+
+    def test_output_without_an_error_line_shows_its_last_line(self):
+        self.assertIn('  No .NET SDKs were found.', self.message('It was not possible to run.\nNo .NET SDKs were found.\n', 145))
+
+    def test_a_red_reason_is_kept_with_one_full_stop(self):
+        text = self.message('[RED] the NSP is damaged: a broken download.\n', 3)
+        self.assertIn('the package cannot be read: the NSP is damaged: a broken download. Check that --keys', text)
+        self.assertNotIn('..', text)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -215,14 +215,24 @@ def nx_extract_command(*args) -> list[str]:
     return ['dotnet', 'run', '-c', 'Release', '--project', str(NX_EXTRACT), '--property:PublishAot=false', '--', *map(str, args)]
 
 
+def not_started(output: str, code: int) -> str:
+    """The message for a `dotnet run` that failed before nx_extract could answer: the first few error lines, each one once"""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    errors = list(dict.fromkeys(re.sub(r'\s*\[[^\]]*proj\]$', '', line) for line in lines if re.search(r'\berror\b', line, re.IGNORECASE)))
+    return '\n'.join([f'nx_extract could not be built or started (dotnet exited with {code}):', *(f'  {line}' for line in errors[:5] or lines[-1:]),
+                      'The first run needs the network to download the .NET packages of nx_extract'])
+
+
 def application_ids(keys: Path, package: Path) -> list[str]:
     """The title IDs of the games in a package, lowest first, from the content metas nx_extract lists. An update or a DLC beside the game (a merged package) is not one.
     PackageError when there is none, with nx_extract's own reason when it gives one"""
     done = run(nx_extract_command(keys, '--contents', package), capture=True)
     output = (done.stdout or '') + (done.stderr or '')
     if done.returncode != 0:
-        reasons = [line[len('[RED] '):] for line in output.splitlines() if line.startswith('[RED] ')] or output.strip().splitlines()[-1:]
-        raise PackageError('the package cannot be read: ' + ('. '.join(reasons) or f'nx_extract exited with {done.returncode}')
+        reasons = [line[len('[RED] '):].rstrip('. ') for line in output.splitlines() if line.startswith('[RED] ')]
+        if not reasons:   # nx_extract says why it refuses a package in [RED] lines: without one, `dotnet run` itself failed
+            raise PackageError(not_started(output, done.returncode), done.returncode)
+        raise PackageError('the package cannot be read: ' + '. '.join(reasons)
                            + '. Check that --keys is the prod.keys of this console generation and that the file is a complete NSP or XCI', done.returncode)
     contents = CONTENT_RE.findall(done.stdout)
     games = sorted({title for kind, title in contents if kind == 'Application'})
