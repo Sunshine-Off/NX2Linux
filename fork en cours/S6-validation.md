@@ -55,9 +55,12 @@ QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s frontend-qt/tests -p t
 python3 -m unittest discover -s linux/cli/tests -v
 QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s frontend-qt/tests
 python3 -m unittest discover tools/tests
-python3 frontend-qt/gen_localization.py
-git diff --exit-code HEAD -- frontend-qt/nspb_qt/localization.py
+QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s frontend-qt/tests -p test_localization_keys.py
 ```
+
+Les chaînes sont des fichiers JSON dans `frontend/l10n/`, lus directement par le
+lanceur Qt : il n'y a plus de `localization.py` à générer ni de script
+`gen_localization.py` (supprimés par NX2Apple).
 
 Desktop/GPU checks, each with real SDL/Vulkan access:
 
