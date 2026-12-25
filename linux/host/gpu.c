@@ -45,7 +45,7 @@ typedef struct { uint64_t key; VkPipeline pipe; VkPipelineLayout layout; VkDescr
 typedef struct { uint64_t key; VkSampler s; } Samp;
 
 static struct {
-    int open, clip_control, have_swapchain, wide_lines; float line_min, line_max;
+    int open, clip_control, have_swapchain, wide_lines, logic_ops; float line_min, line_max;
     pthread_mutex_t mu;
     VkInstance inst; VkPhysicalDevice phys; VkDevice dev; VkQueue queue; uint32_t family;
     VkPhysicalDeviceMemoryProperties mem;
@@ -64,7 +64,7 @@ static struct {
 
 /* The number of the interface, for horizon_gpu.py (ABI) to check before it opens the device. Raise both when a function or a structure of this library (gpu.c, nvnrec.c, nvnreplay.inc) changes, or what one
  * of them means: a library built before a pull must not go on under the new Python */
-int nx2gpu_abi(void) { return 2; }
+int nx2gpu_abi(void) { return 3; }
 
 /* The samples-passed counter of the queue (nvnCommandBufferResetCounter and ReportCounter with NVN_COUNTER_TYPE_SAMPLES_PASSED): a total that runs from a reset to the reports after it, over as many
  * passes and submissions as the game puts between them. Occlusion queries count the draws. A query opens outside a render pass, so a reset or a report ends the pass, and it closes with the command
@@ -157,6 +157,7 @@ int nx2gpu_open(int prefer_software)
     f2.features.samplerAnisotropy = avail.samplerAnisotropy; f2.features.shaderFloat64 = avail.shaderFloat64; f2.features.shaderInt64 = avail.shaderInt64;
     f2.features.fragmentStoresAndAtomics = avail.fragmentStoresAndAtomics; f2.features.vertexPipelineStoresAndAtomics = avail.vertexPipelineStoresAndAtomics;
     f2.features.occlusionQueryPrecise = avail.occlusionQueryPrecise; SC.precise = avail.occlusionQueryPrecise != 0;   /* without it a query only tells zero from not zero */
+    G.logic_ops = avail.logicOp != 0; f2.features.logicOp = avail.logicOp;
     G.wide_lines = avail.wideLines; f2.features.wideLines = avail.wideLines; f2.features.depthClamp = avail.depthClamp; f2.features.independentBlend = avail.independentBlend; f2.features.fillModeNonSolid = avail.fillModeNonSolid; f2.features.geometryShader = avail.geometryShader; f2.features.tessellationShader = avail.tessellationShader;
     f2.features.shaderStorageImageReadWithoutFormat = avail.shaderStorageImageReadWithoutFormat; f2.features.shaderStorageImageWriteWithoutFormat = avail.shaderStorageImageWriteWithoutFormat;
     f2.features.shaderTessellationAndGeometryPointSize = avail.shaderTessellationAndGeometryPointSize; f2.features.largePoints = avail.largePoints; f2.features.multiViewport = avail.multiViewport;
@@ -756,7 +757,7 @@ static Pipe *pipeline_for(const Nx2Draw *d, VkFormat color_fmt[MAX_TARGETS], VkF
     key = fnv(key, d->blend, sizeof(Nx2Blend) * d->ntargets);
     key = fnv(key, &d->cull, 8 * 4);
     key = fnv(key, &d->stencil_test, 2 * 4); key = fnv(key, d->stencil_front, 8 * 4);
-    { uint32_t rk[2] = { restarts(d, topology), d->rasterizer_discard }; key = fnv(key, rk, 8); }
+    { uint32_t rk[3] = { restarts(d, topology), d->rasterizer_discard, d->logic_op }; key = fnv(key, rk, 12); }
     for (uint32_t i = 0; i < G.npipes; i++) if (G.pipes[i].key == key) { *layout_out = G.pipes[i].layout; return &G.pipes[i]; }
 
     VkDescriptorSetLayout sl; VkPipelineLayout pl;
@@ -787,7 +788,7 @@ static Pipe *pipeline_for(const Nx2Draw *d, VkFormat color_fmt[MAX_TARGETS], VkF
     for (uint32_t i = 0; i < d->ntargets; i++)
         ba[i] = (VkPipelineColorBlendAttachmentState){ .blendEnable = d->blend[i].enable, .srcColorBlendFactor = d->blend[i].src_rgb, .dstColorBlendFactor = d->blend[i].dst_rgb, .colorBlendOp = d->blend[i].op_rgb,
                                                         .srcAlphaBlendFactor = d->blend[i].src_a, .dstAlphaBlendFactor = d->blend[i].dst_a, .alphaBlendOp = d->blend[i].op_a, .colorWriteMask = d->blend[i].mask };
-    VkPipelineColorBlendStateCreateInfo cbs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = d->ntargets, .pAttachments = ba };
+    VkPipelineColorBlendStateCreateInfo cbs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .logicOpEnable = d->logic_op && G.logic_ops, .logicOp = d->logic_op ? (VkLogicOp)(d->logic_op - 1) : VK_LOGIC_OP_COPY, .attachmentCount = d->ntargets, .pAttachments = ba };   /* with an operation Vulkan does not blend, as the hardware */
     VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_LINE_WIDTH };
     VkPipelineDynamicStateCreateInfo dy = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 8, .pDynamicStates = dyn };
     VkPipelineRenderingCreateInfo ri = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = d->ntargets, .pColorAttachmentFormats = color_fmt,

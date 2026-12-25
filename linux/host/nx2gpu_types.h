@@ -26,7 +26,7 @@ typedef struct {
     int32_t first, count, base_vertex, base_instance; uint32_t instances, rasterizer_discard;
     Nx2Blend blend[MAX_TARGETS];
     uint32_t cull, front_face, polygon_mode, depth_test, depth_write, depth_func, depth_clamp, depth_neg_one /* clip z in -w..w (NVN near = -w) */;
-    uint32_t stencil_test, depth_bias_on, pad4, pad5;
+    uint32_t stencil_test, depth_bias_on, logic_op /* 0: none (COPY); else the operation + 1, NVN's values and VkLogicOp's are the same */, pad5;
     uint32_t stencil_front[4], stencil_back[4];   /* VkStencilOp fail, depth fail, pass, VkCompareOp */
     uint32_t stencil_masks[6];                    /* front: compare mask, write mask, reference; back: the same */
     float blend_color[4], depth_bias[3], line_width /* 0: 1.0 */;    /* depth_bias: constant factor (units), clamp, slope factor */

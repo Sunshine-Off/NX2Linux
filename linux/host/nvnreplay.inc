@@ -301,6 +301,7 @@ static int do_draw(const uint64_t *r) {
     if (!have_extent) return skip(SK_NO_TARGET) + 1;
 
     // fixed-function state
+    { uint32_t lop = RS.color >> 8 & 15; d.logic_op = lop != 3 ? lop + 1 : 0; }   // 3: COPY
     for (uint32_t i = 0; i < nrts; i++) {
         uint32_t en = RS.color >> i & 1 & (i < 8), m = RS.chmask >> (4 * i) & 0xF; Nx2Blend *bl = &d.blend[i];
         bl->mask = m;
