@@ -243,7 +243,7 @@ class PushedPaths(unittest.TestCase):
             self.assertEqual([c.cwd for c in swift], ['frontend', 'frontend-ios'])
             self.assertEqual(ran, [H.SYNC] + [c.command for c in H.CHECKS if has_swift or c not in swift])
             for c in swift:
-                self.assertEqual(f'{c.name} skipped, swift is not installed. CI runs it.' in out.getvalue(), not has_swift)
+                self.assertEqual(f'{c.name} skipped, swift is not installed. CI runs it only when the repository variable MAC_CI is 1.' in out.getvalue(), not has_swift)
 
     def test_a_patch_push_does_not_sync_the_engine_or_run_slow_checks(self):
         with mock.patch.object(H, 'sh', return_value=0) as run:

@@ -102,9 +102,9 @@ jobs:
   #
   # On a pull request the icon is cached by the hash of frontend/AppIcon.icon. The icon-cache job looks the cache up on ubuntu-latest, which
   # queues in seconds, and the icon job (the scarce xcode-27 runner) runs only on a miss. A tag (rc or final) always compiles the icon.
-  icon-cache:
+  icon-cache:   # vars.MAC_CI: icon and build need this job, so they are skipped with it (AGENTS.md, "No macOS CI in this fork")
     needs: stack
-    if: ${{ !cancelled() && (needs.stack.result != 'success' || (needs.stack.outputs.is_tip == 'true' && needs.stack.outputs.build == 'true')) }}
+    if: ${{ vars.MAC_CI == '1' && !cancelled() && (needs.stack.result != 'success' || (needs.stack.outputs.is_tip == 'true' && needs.stack.outputs.build == 'true')) }}
     runs-on: ubuntu-latest
     outputs:
       hit: ${{ steps.lookup.outputs.cache-hit }}

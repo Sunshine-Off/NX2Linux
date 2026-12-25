@@ -235,7 +235,7 @@ def run(hook, todo):
             return 1
     for c in todo:
         if c.cwd in ('frontend', 'frontend-ios') and not shutil.which('swift'):
-            print(f'{hook}: {c.name} skipped, swift is not installed. CI runs it.')
+            print(f'{hook}: {c.name} skipped, swift is not installed. CI runs it only when the repository variable MAC_CI is 1.')
             continue
         print(f'{hook}: {c.name}: {c.command}', flush=True)
         if sh(c.command, ROOT / c.cwd):

@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   check:
+    if: ${{ vars.MAC_CI == '1' }}
     runs-on: xcode-27
     env:
       # Match tests.yml: the host uses MetalFX APIs from the macOS 27 SDK.

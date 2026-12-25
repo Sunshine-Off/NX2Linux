@@ -134,7 +134,7 @@ jobs:
     name: Tool tests
     runs-on: xcode-27
     needs: [stack, changes]
-    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
+    if: ${{ vars.MAC_CI == '1' && !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
     timeout-minutes: 25   # upstream 0b5fd60 has 260 test files here, a full run takes about 17 minutes
     defaults:
       run:
@@ -389,7 +389,7 @@ jobs:
     name: Build check (Mac host, gfx tests, iOS sources)
     runs-on: xcode-27
     needs: [stack, changes]
-    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
+    if: ${{ vars.MAC_CI == '1' && !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
     timeout-minutes: 60
     defaults:
       run:
@@ -450,7 +450,7 @@ jobs:
   launcher:
     name: Mac launcher (frontend, swift test)
     needs: [stack, changes]
-    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.launcher == 'true') }}
+    if: ${{ vars.MAC_CI == '1' && !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.launcher == 'true') }}
     runs-on: xcode-27
     # Pull requests build debug once and run ~1,700 XCTest cases (~21m). Pushes to main also run `swift build -c release` (~9m) first, which can exceed 30m.
     timeout-minutes: 45
@@ -529,7 +529,7 @@ jobs:
     name: Host tests, iOS shell package and unsigned iOS app
     runs-on: xcode-27
     needs: [stack, changes]
-    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
+    if: ${{ vars.MAC_CI == '1' && !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
     timeout-minutes: 60
     defaults:
       run:
