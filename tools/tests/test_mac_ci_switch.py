@@ -1,11 +1,13 @@
 """The macOS jobs that check a change run only when the repository variable MAC_CI is 1 (AGENTS.md, "No macOS CI in this fork").
-An update from NX2Apple can add a job or rewrite an if: this fails when a macOS job runs again without the switch."""
+The public pre-release engine-experimental is published only when PUBLISH_EXPERIMENTAL is 1 (AGENTS.md, "No experimental engine channel in this fork").
+An update from NX2Apple can add a job or rewrite an if: this fails when a macOS job or that publication runs again without its switch."""
 import re
 import unittest
 from pathlib import Path
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / '.github/workflows'
 SWITCH = "vars.MAC_CI == '1' &&"
+PUBLISH_SWITCH = "vars.PUBLISH_EXPERIMENTAL == '1' &&"
 NEEDS_A_SWITCHED_JOB = {('build-mac-app.yml', 'icon'), ('build-mac-app.yml', 'build')}   # skipped with icon-cache, which has the switch
 NO_CHECK = {('build-qt.yml', 'shell-template'), ('sync-upstream.yml', 'sync')}   # a release build on a tag, the nightly engine bump
 
@@ -43,6 +45,28 @@ class MacCiSwitch(unittest.TestCase):
         for key, lines in self.jobs.items():
             if key == ('build-mac-app.yml', 'icon-cache') or not any(line.startswith('    runs-on: ubuntu') for line in lines): continue
             with self.subTest(job=key): self.assertNotIn('MAC_CI', self.condition(key))
+
+    def block_condition(self, key):
+        """the whole if: of a job on one line, for a `>-` block too"""
+        lines = self.jobs[key]
+        start = next((i for i, line in enumerate(lines) if line.startswith('    if:')), None)
+        if start is None: return ''
+        parts = [lines[start].split('if:', 1)[1].strip().removeprefix('>-')]
+        for line in lines[start + 1:]:
+            if line.strip() and not line.startswith('      '): break
+            parts.append(line.strip())
+        return ' '.join(parts).strip()
+
+    def test_the_experimental_engine_is_published_only_with_its_switch(self):
+        publishers = {k for k, lines in self.jobs.items() if any('engine-experimental' in line or '--channel experimental' in line for line in lines)}
+        self.assertIn(('sync-upstream.yml', 'publish-experimental'), publishers)
+        for key in sorted(publishers):
+            with self.subTest(job=key):
+                condition = self.block_condition(key)
+                self.assertTrue(condition.startswith(PUBLISH_SWITCH), condition)
+                self.assertNotIn('MAC_CI', condition)
+                while '(' in condition: condition, n = re.subn(r'\([^()]*\)', '', condition); self.assertTrue(n, 'unbalanced parentheses')
+                self.assertNotIn('||', condition)   # a top-level || would get around the switch
 
 
 if __name__ == '__main__':

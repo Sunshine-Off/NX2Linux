@@ -152,7 +152,9 @@ jobs:
     # runs on other branches or forks from building and publishing. Separate from the sync job so that a publishing problem (a wrong key,
     # no release permission) does not read as a blocked sync above.
     needs: sync
+    # vars.PUBLISH_EXPERIMENTAL: this fork does not publish the Mac launcher's pre-release (AGENTS.md, "No experimental engine channel in this fork")
     if: >-
+      vars.PUBLISH_EXPERIMENTAL == '1' &&
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (

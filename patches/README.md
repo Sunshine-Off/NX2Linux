@@ -137,6 +137,7 @@ Its public half is `frontend/engine-signing.pub`, which the launcher compiles in
 
 ### The experimental channel
 
+In this fork the `publish-experimental` job runs only when the repository variable `PUBLISH_EXPERIMENTAL` is `1`, and it is not set.
 The pre-release `engine-experimental` is built and published from `main` only, by the `publish-experimental` job of `sync-upstream.yml`.
 The job starts only on the ref `refs/heads/main` and only when the sync job of the nightly run succeeded with a green bump.
 It builds the engine of `main` and uploads it when its `engine_id` is not the one already published. A bump reaches the channel once its pull request is merged.
