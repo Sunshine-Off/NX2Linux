@@ -323,7 +323,7 @@ int main(void)
     if (nx2gpu_open(want && !strcmp(want, "soft"))) { fprintf(stderr, "SKIP: no Vulkan 1.3 device: %s\n", nx2gpu_error()); return 77; }
     vs = shader(NX2LINUX_SHADER_DIR "/triangle.vert.spv"); ps = shader(NX2LINUX_SHADER_DIR "/triangle.frag.spv"); ps_sampled = shader(NX2LINUX_SHADER_DIR "/sampled.frag.spv");
     CHECK(vs && ps && ps_sampled);
-    CHECK(nx2gpu_abi() == 3);   /* horizon_gpu.py: ABI */
+    CHECK(nx2gpu_abi() == 4);   /* horizon_gpu.py: ABI */
     int images_before = images_made, memories_before = memories_made, views_before = views_made;
     a_refusal_says_why();
     a_stale_id_reaches_nothing();

@@ -5,7 +5,7 @@ Subject: [PATCH] linux/host: a colour state's logic operation is applied
 
 nvnColorStateSetLogicOp was recorded and never used, so every draw replaced what the target held. Xenoblade Chronicles 2 builds a list of light probes for each pixel with the operation OR, in a 640x360 target of two 32-bit integers: each probe adds its index and every other fragment adds 0. Without OR the last fragment replaced the list, and the indirect light of the first town was wrong.
 
-The operation goes to the pipeline from both replays, the one in C and the one in Python. COPY, the default, stays a plain draw. A field of the draw changes its meaning, so the interface of the GPU library goes to 3.
+The operation goes to the pipeline from both replays, the one in C and the one in Python. COPY, the default, stays a plain draw. A field of the draw changes its meaning, which the number of the interface, 4, stands for too.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
@@ -13,25 +13,16 @@ Upstream-Status: fork-only
 Reason: The NVN replay of the Linux host, which exists only in this fork
 Issue: none (found in a run of Xenoblade Chronicles 2 on Linux)
 ---
- dm/tools/horizon_gpu.py            |  4 ++--
+ dm/tools/horizon_gpu.py            |  2 +-
  dm/tools/nvn_gpu.py                |  3 +++
  dm/tools/tests/test_horizon_gpu.py | 18 ++++++++++++++++++
  dm/tools/tests/test_nvn_rec.py     | 18 ++++++++++++++++++
- 4 files changed, 41 insertions(+), 2 deletions(-)
+ 4 files changed, 40 insertions(+), 1 deletion(-)
 
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index 54e420b7..bdd3e659 100644
+index 7d7e960d..8be0875d 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
-@@ -5,7 +5,7 @@ import os
- import shlex
- from pathlib import Path
- 
--ABI = 2   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
-+ABI = 3   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
- MAX_TARGETS = 8
- EVENTS = {1: 'quit', 2: 'resize', 3: 'key_down', 4: 'key_up', 5: 'pad_added', 6: 'pad_removed', 7: 'pad_down', 8: 'pad_up', 9: 'pad_axis'}   # as horizon_display.EVENTS
- 
 @@ -51,7 +51,7 @@ class Draw(C.Structure):
                  ('blend', Blend * MAX_TARGETS),
                  ('cull', C.c_uint32), ('front_face', C.c_uint32), ('polygon_mode', C.c_uint32), ('depth_test', C.c_uint32), ('depth_write', C.c_uint32), ('depth_func', C.c_uint32),
@@ -42,7 +33,7 @@ index 54e420b7..bdd3e659 100644
                  ('blend_color', C.c_float * 4), ('depth_bias', C.c_float * 3), ('line_width', C.c_float),
                  ('viewport', C.c_float * 4), ('depth_range', C.c_float * 2), ('scissor', C.c_int32 * 4),
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index 7efee3c2..62939c0e 100644
+index 36ca0821..ad675f7c 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -9,6 +9,7 @@ from array import array
@@ -63,10 +54,10 @@ index 7efee3c2..62939c0e 100644
              b = state.get('blends', {}).get(i)
              en = color.get('blend_en', 0) >> i & 1
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index 54cdd56b..35aefbbd 100644
+index b091adc4..28c0ff8b 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
-@@ -571,6 +571,24 @@ class Gpu(unittest.TestCase):
+@@ -590,6 +590,24 @@ class Gpu(unittest.TestCase):
          call('nvnCommandBufferResetCounter', cb, 1); call('nvnCommandBufferReportCounter', cb, 1, 0x5000); submit()
          self.assertEqual(struct.unpack('<Q', hz.rd(0x5000, 8))[0], SEEN)
  
