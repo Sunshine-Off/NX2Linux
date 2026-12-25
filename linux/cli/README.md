@@ -58,6 +58,11 @@ on the next run, `--force` runs them all again, `--stop-after <step>` and `--ski
 the progress events as JSON lines. The modules are also made again after an engine update that changes how they are
 converted. The first recompile of a large game takes about 25 minutes and about 12 GB of cache.
 
+The modules are compiled for one load order, the one a run takes by itself: `modules` in the profile of the game
+(`engine/dm/games/<title ID>/game.tsv`, or a folder of `DM_GAMES_DIR`). When the package and the profile do not hold the
+same modules, or the game has no profile and more modules than a run loads by itself, the build says which modules it
+left out and which `--order` a run of it needs. A build that was made for another order is made again.
+
 The package's content metas give the title ID, not its file name. In a merged package (the game with its update or DLC)
 the game is built alone: give the same file with `--update` to apply the update in it. Of several games in one package
 the one with the lowest title ID is built, and the others are named.

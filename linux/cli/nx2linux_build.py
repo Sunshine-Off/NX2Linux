@@ -112,6 +112,19 @@ def converter_id() -> str:
     return hashlib.sha256(''.join(sha256(TOOLS / f'{name}.py') for name in CONVERTER).encode()).hexdigest()[:16]
 
 
+# What horizon_run.py asks when it is given no --order, asked the same way: horizon_game.py reads the profile from engine/dm/games and DM_GAMES_DIR
+PLAIN_ORDER = "import json, sys; sys.path.insert(0, sys.argv[1]); import horizon_game; g = horizon_game.HorizonGame(sys.argv[2]); print(json.dumps([g.known, g.modules(sys.argv[3:])]))"
+
+
+def plain_order(title: str, modules: list[str]) -> tuple[bool, list[str]]:
+    """(the game has a profile, the modules a run without --order loads, in load order)"""
+    r = subprocess.run([nx2linux.worker_python(), '-I', '-c', PLAIN_ORDER, str(TOOLS), title, *modules], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise BuildError('recompile', f'the load order of {title} cannot be read: {(r.stderr.strip().splitlines() or [r.returncode])[-1]}')
+    known, order = json.loads(r.stdout)
+    return known, order
+
+
 class Build:
     def __init__(self, opts: Options, on_event: Callable[[dict], None]):
         self.o, self.emit = opts, on_event
@@ -218,13 +231,33 @@ class Build:
         self.mark('manifest', {k: v['sha256'] for k, v in mods.items()})
         self.event('manifest', 'done', path=str(self.manifest_path))
 
+    def extracted_order(self) -> list[str]:
+        return self.state['steps']['modules'].get('order') or sorted(self.state['modules'])
+
+    def load_order(self) -> tuple[list[str], str]:
+        """The modules to compile, in load order, and what to tell about them ('' when there is nothing to tell). The order is part of what the finished library is made for: with the one a run
+        takes by itself, the run finds this library. A game with no profile gets every module, in the order they were extracted"""
+        have = self.extracted_order()
+        known, plain = plain_order(self.state['title_id'], have)
+        order = [m for m in plain if m in have] if known else have
+        order, notes = order or have, []
+        absent, unused = [m for m in plain if m not in have], [m for m in have if m not in order]
+        if unused: notes.append(f'not compiled: {", ".join(unused)} (the profile of the game loads {", ".join(plain)})')
+        if absent: notes.append(f'the profile of the game loads {", ".join(absent)} too, which this package does not have')
+        if order != plain: notes.append(f'a run of this build needs --order {",".join(order)}' + ('' if known else f' (the game has no profile: a run loads {", ".join(plain) or "nothing"} by itself)'))
+        return order, '. '.join(notes)
+
     def run_recompile(self) -> None:
-        inputs = {'modules': self.state['steps']['manifest']['inputs'], 'converter': converter_id(), 'jit': self.o.jit, 'remill': lifter()}
+        order, note = self.load_order()
+        before = self.state['steps'].get('recompile', {}).get('inputs')
+        if before and 'order' not in before: before['order'] = self.extracted_order()   # builds made before the order was recorded took this one, right or wrong
+        inputs = {'modules': self.state['steps']['manifest']['inputs'], 'order': order, 'converter': converter_id(), 'jit': self.o.jit, 'remill': lifter()}
         cache = self.o.cache or nx2linux.xdg_dir('cache') / 'aot-cache'
+        said = {'note': note} if note else {}
         if self.done('recompile', inputs, [self.root / 'build.json']):
-            return self.event('recompile', 'skipped', reason='unchanged')
+            return self.event('recompile', 'skipped', reason='unchanged', **said)
         self.event('recompile', 'start', cache=str(cache), note='the first build of a large game takes about 25 minutes and about 12 GB of cache')
-        order = self.state['steps']['modules'].get('order') or sorted(self.state['modules'])
+        if note: self.event('recompile', 'progress', line=note)
         cmd = [nx2linux.worker_python(), '-I', str(TOOLS / 'horizon_run.py'), '--modules', str(self.root / 'modules'), '--order', ','.join(order),
                '--romfs', str(self.root / 'RomFS.img'), '--title', self.state['title_id'], '--cache', str(cache), '--build-only'] + (['--jit'] if self.o.jit else [])
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ))
@@ -233,7 +266,7 @@ class Build:
         if p.wait() != 0:
             raise BuildError('recompile', f'the recompilation exited with {p.returncode}. Its output is above')
         self.mark('recompile', inputs, cache=str(cache))
-        self.event('recompile', 'done')
+        self.event('recompile', 'done', **said)   # again at the end: the start is thousands of lines away by now
 
     # ---- driver ----
     def run(self) -> Path:
@@ -275,5 +308,5 @@ def print_event(e: dict) -> None:
     if e['status'] == 'progress':
         print(e.get('line') or f"[{e['step']}] {e.get('module', '')}", flush=True)
     else:
-        extra = f" ({e['reason']})" if e.get('reason') else (f" {e['note']}" if e.get('note') else '')
+        extra = (f" ({e['reason']})" if e.get('reason') else '') + (f" {e['note']}" if e.get('note') else '')
         print(f"[{e['step']}] {e['status']}{extra}", flush=True)
