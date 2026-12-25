@@ -13,6 +13,18 @@ python3 linux/cli/nx2linux.py run
 python3 linux/cli/nx2linux.py cache-prune <an AOT cache folder>     # lists the old finished libraries, --delete removes them
 ```
 
+After a pull, build the libraries that a run loads again:
+
+```sh
+python3 linux/cli/nx2linux.py build-host --build-dir ~/.cache/nx2linux/build-host
+```
+
+Without `--build-dir` the command builds in `build/linux-host`, which only `run` and `verify` look at.
+A run that draws on the GPU (`NX2LINUX_GPU`) stops when its `libnx2linux_gpu.so` is missing or of another
+version than the engine, and gives the command for the folder of that library (`NX2LINUX_GPU_LIB` can name
+another one). A folder keeps its build type (`--config` changes it). `build-host` stops, and changes nothing, when
+the folder was configured by another checkout or was moved: it names that checkout and says how to go on.
+
 `doctor` also checks that the interpreter of the engine workers imports `capstone`,
 `unicorn` and `lz4`. The workers run with `python3 -I`, which ignores the user site,
 so these packages must live in a venv. `tools/setup_toolchain.sh` makes it

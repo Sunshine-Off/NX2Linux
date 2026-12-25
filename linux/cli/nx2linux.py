@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -141,10 +142,54 @@ def run(command: Sequence[str], *, cwd: Path = ROOT, capture: bool = False) -> s
     return subprocess.run(command, cwd=cwd, text=True, capture_output=capture)
 
 
+def cmake_cache(directory: Path) -> dict[str, str]:
+    """The entries of the CMake cache of a build directory, none when it has no cache"""
+    try:
+        text = (directory / 'CMakeCache.txt').read_text(errors='replace')
+    except OSError:
+        return {}
+    return dict(re.findall(r'^([\w.-]+):[A-Z]+=(.*)$', text, re.M))
+
+
+def same_folder(a: str | Path, b: str | Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:   # one of them is not there
+        return False
+
+
+def of_another_checkout(directory: Path, cache: dict[str, str]) -> str:
+    """Why this checkout cannot build in a folder that has a CMake cache of this project, with the ways out, or nothing. The folder of the libraries that a run loads
+    (~/.cache/nx2linux/build-host) is one for every checkout, CMake refuses a cache of another source folder or of another place, and what is in the folder is not ours to drop"""
+    if cache.get('CMAKE_PROJECT_NAME') != 'nx2linux_host':
+        return ''
+    source, place = Path(cache.get('CMAKE_HOME_DIRECTORY', ROOT / 'linux' / 'host')), cache.get('CMAKE_CACHEFILE_DIR', directory)
+    ways = []
+    if not same_folder(place, directory):
+        why = f'was configured as {place}, for {source}, and CMake does not build a folder that was moved or copied'
+    elif not same_folder(source, ROOT / 'linux' / 'host'):
+        why = f'was configured by another checkout, for {source}'
+        cli = source.parent / 'cli' / 'nx2linux.py'
+        if cli.is_file():
+            ways.append('to have the libraries of that checkout, build from there: ' + shlex.join(['python3', str(cli), 'build-host', '--build-dir', str(directory)]))
+    else:
+        return ''
+    if (directory / 'CMakeLists.txt').exists() or any(p.resolve().is_relative_to(directory) for p in (ROOT, source, Path.home())):   # it holds more than a build
+        ways.append('to have the libraries of this checkout, build in another folder (--build-dir) and name its library in NX2LINUX_GPU_LIB for the runs')
+    else:
+        ways.append(f'to have the libraries of this checkout, delete the folder {directory} yourself and run the same command again')
+    return '\n'.join([f'build-host: {directory} {why}. Nothing was changed.', *(f'  - {way}' for way in ways)])
+
+
 def configure_and_build(args: argparse.Namespace) -> int:
     directory = build_dir(args.build_dir)
+    cache = cmake_cache(directory)
+    if refusal := of_another_checkout(directory, cache):
+        print(refusal, file=sys.stderr)
+        return 2
+    config = args.config or cache.get('CMAKE_BUILD_TYPE') or 'Debug'   # a Release folder stays one when it is built again
     configure = ['cmake', '-S', str(ROOT / 'linux' / 'host'), '-B', str(directory),
-                 f'-DCMAKE_BUILD_TYPE={args.config}']
+                 f'-DCMAKE_BUILD_TYPE={config}']
     result = run(configure)
     if result.returncode != 0:
         return result.returncode
@@ -376,7 +421,7 @@ def parser() -> argparse.ArgumentParser:
     gb.add_argument('--json', action='store_true', help='print the progress events as JSON lines')
 
     build = sub.add_parser('build-host', parents=[common], help='configure and build the Linux host demo')
-    build.add_argument('--config', choices=('Debug', 'Release'), default='Debug')
+    build.add_argument('--config', choices=('Debug', 'Release'), help='default: what the build directory has, Debug for a new one')
 
     launch = sub.add_parser('run', parents=[common], help='run the visible Vulkan demo')
     launch.add_argument('--build', action='store_true', help='build before launching')

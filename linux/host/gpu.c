@@ -13,12 +13,16 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_IMAGES 8192
+/* An image id is a slot of G.images (the low IMAGE_BITS bits) and how many images had that slot before (the bits above). The slot of a freed image is given out again, its id never is: whoever still holds the id of a
+ * freed image (the render targets nvnreplay.inc keeps, a draw one thread builds while another frees) finds no image, and not the one that lives in the slot now. */
+#define IMAGE_BITS 16
+#define MAX_IMAGES (1u << IMAGE_BITS)   /* 6 MB of table. A game's textures fill an 8 GB card long before that: what the driver refuses is said with its VkResult */
 #define MAX_SHADERS 16384
 #define RING_BYTES (192u << 20)
 #define STAGING_BYTES (96u << 20)
@@ -34,6 +38,7 @@ typedef struct { uint64_t key; VkImageView v; } View;
 typedef struct {
     VkImage image; VkDeviceMemory mem; uint32_t w, h, d, layers, levels; VkFormat format; VkImageAspectFlags aspect; int is3d, live, storage;
     View *views; uint32_t nviews, cviews;
+    uint32_t id, next_free;   /* a free slot: the id its next image gets, and the next free slot */
 } Image;
 typedef struct { VkShaderModule mod; int live; } Shader;
 typedef struct { uint64_t key; VkPipeline pipe; VkPipelineLayout layout; VkDescriptorSetLayout set_layout; } Pipe;
@@ -48,14 +53,18 @@ static struct {
     VkCommandPool pool; VkCommandBuffer cb; VkFence fence; int recording, rendering;
     VkBuffer ring; VkDeviceMemory ring_mem; uint8_t *ring_ptr; uint64_t ring_off; VkDeviceSize ubo_align;
     VkBuffer stage; VkDeviceMemory stage_mem; uint8_t *stage_ptr;
-    Image *images; Shader *shaders; uint32_t nimages, nshaders;
+    Image *images; Shader *shaders; uint32_t nimages /* slots used so far */, free_image /* the first free slot, 0: none */, live_images, image_limit, nshaders;
     Pipe *pipes; uint32_t npipes, cpipes; Samp *samps; uint32_t nsamps, csamps;
-    uint32_t rt[MAX_TARGETS + 1], nrt, rt_depth; uint64_t rt_hash;
+    uint64_t rt_hash;   /* the targets of the open render pass, by their ids */
     PFN_vkCmdPushDescriptorSetKHR push;
     PFN_vkCmdBeginRendering begin_rendering; PFN_vkCmdEndRendering end_rendering;
     uint64_t draws, flushes, skipped;
     uint64_t cpipe_key[256]; VkPipeline cpipe[256]; VkPipelineLayout cpipe_layout[256]; uint32_t ncpipes;
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+/* The number of the interface, for horizon_gpu.py (ABI) to check before it opens the device. Raise both when a function or a structure of this library (gpu.c, nvnrec.c, nvnreplay.inc) changes, or what one
+ * of them means: a library built before a pull must not go on under the new Python */
+int nx2gpu_abi(void) { return 1; }
 
 const char *nx2gpu_error(void) { return G.err; }
 const char *nx2gpu_name(void) { return G.name; }
@@ -161,6 +170,7 @@ int nx2gpu_open(int prefer_software)
     if (make_buffer(STAGING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &G.stage, &G.stage_mem, &G.stage_ptr)) return -1;
     G.images = calloc(MAX_IMAGES, sizeof(Image)); G.shaders = calloc(MAX_SHADERS, sizeof(Shader));
     G.nimages = G.nshaders = 1;   /* id 0 is "none" */
+    G.image_limit = MAX_IMAGES - 1;
     G.open = 1;
     return 0;
 }
@@ -239,14 +249,41 @@ static VkImageAspectFlags aspect_of(VkFormat f)
     return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D16_UNORM ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
 }
 
+/* The image an id names, or NULL: 0, freed, or never made */
+static Image *image_at(uint32_t id) { Image *im = &G.images[id & (MAX_IMAGES - 1)]; return im->live && im->id == id ? im : NULL; }
+/* The same for a call that fails without it: the reason goes to nx2gpu_error. A device that was dropped keeps the reason it was dropped for */
+static Image *need_image(uint32_t id)
+{
+    Image *im = G.open ? image_at(id) : NULL;
+    if (G.open && !im) snprintf(G.err, sizeof G.err, "the image was freed or never made");
+    return im;
+}
+
+static void destroy_image(Image *im)
+{
+    for (uint32_t i = 0; i < im->nviews; i++) vkDestroyImageView(G.dev, im->views[i].v, NULL);
+    free(im->views); vkDestroyImage(G.dev, im->image, NULL); vkFreeMemory(G.dev, im->mem, NULL);   /* a null handle is ignored */
+}
+
+/* The most images that may be alive at once: sets it when n is not 0 (the tests), and returns it */
+uint32_t nx2gpu_image_limit(uint32_t n)
+{
+    pthread_mutex_lock(&G.mu);
+    if (n) G.image_limit = n < MAX_IMAGES ? n : MAX_IMAGES - 1;
+    n = G.image_limit;
+    pthread_mutex_unlock(&G.mu);
+    return n;
+}
+
 /* kind: 0 a 2D image (layers: array layers, a multiple of 6 may be sampled as a cube), 1 a 3D image (depth slices) */
 uint32_t nx2gpu_image(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, uint32_t levels, uint32_t format, int kind)
 {
     pthread_mutex_lock(&G.mu);
     uint32_t id = 0;
-    if (!G.open || G.nimages >= MAX_IMAGES) goto out;
-    Image *im = &G.images[G.nimages];
-    memset(im, 0, sizeof *im);
+    Image made = { 0 }, *im = &made;
+    if (!G.open) { if (!G.err[0]) snprintf(G.err, sizeof G.err, "the device is not open"); goto out; }
+    uint32_t slot = G.free_image ? G.free_image : G.nimages;
+    if (G.live_images >= G.image_limit || slot >= MAX_IMAGES) { snprintf(G.err, sizeof G.err, "the limit of %u images alive at once is reached", G.image_limit); goto out; }
     im->w = w; im->h = h; im->d = kind ? depth : 1; im->layers = kind ? 1 : (layers ? layers : 1); im->levels = levels ? levels : 1; im->format = (VkFormat)format; im->is3d = kind == 1;
     im->aspect = aspect_of(im->format);
     int depth_fmt = is_depth_format(im->format);
@@ -260,12 +297,13 @@ uint32_t nx2gpu_image(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, u
                              .mipLevels = im->levels, .arrayLayers = im->layers, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     VkResult r = vkCreateImage(G.dev, &ii, NULL, &im->image);
-    if (r != VK_SUCCESS) { fail("vkCreateImage", r); goto out; }
+    if (r != VK_SUCCESS) { fail("vkCreateImage", r); im->image = VK_NULL_HANDLE; goto out; }
     VkMemoryRequirements rq; vkGetImageMemoryRequirements(G.dev, im->image, &rq);
     int t = find_mem(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (t < 0) t = find_mem(rq.memoryTypeBits, 0);
     VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = rq.size, .memoryTypeIndex = (uint32_t)t };
-    if ((r = vkAllocateMemory(G.dev, &ai, NULL, &im->mem)) != VK_SUCCESS || (r = vkBindImageMemory(G.dev, im->image, im->mem, 0)) != VK_SUCCESS) { fail("image memory", r); goto out; }
+    if ((r = vkAllocateMemory(G.dev, &ai, NULL, &im->mem)) != VK_SUCCESS) { fail("image memory", r); im->mem = VK_NULL_HANDLE; goto out; }
+    if ((r = vkBindImageMemory(G.dev, im->image, im->mem, 0)) != VK_SUCCESS) { fail("vkBindImageMemory", r); goto out; }
     if (begin()) goto out;
     end_rendering();
     VkImageMemoryBarrier2 b = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_NONE, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -274,8 +312,10 @@ uint32_t nx2gpu_image(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, u
                                 .subresourceRange = { .aspectMask = im->aspect, .levelCount = VK_REMAINING_MIP_LEVELS, .layerCount = VK_REMAINING_ARRAY_LAYERS } };
     VkDependencyInfo dep = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b };
     vkCmdPipelineBarrier2(G.cb, &dep);
-    im->live = 1; id = G.nimages++;
+    if (slot == G.nimages) { G.nimages++; id = slot; } else { G.free_image = G.images[slot].next_free; id = G.images[slot].id; }
+    im->id = id; im->live = 1; G.images[slot] = made; G.live_images++;
 out:
+    if (!id && im->image) destroy_image(im);   /* a refusal leaves nothing behind */
     pthread_mutex_unlock(&G.mu);
     return id;
 }
@@ -308,12 +348,15 @@ static VkImageView view_of(Image *im, VkImageViewType type, uint32_t level, uint
 void nx2gpu_image_free(uint32_t id)
 {
     pthread_mutex_lock(&G.mu);
-    if (G.open && id && id < G.nimages && G.images[id].live) {
-        flush_locked();   /* nothing recorded may still use it */
-        Image *im = &G.images[id];
-        for (uint32_t i = 0; i < im->nviews; i++) vkDestroyImageView(G.dev, im->views[i].v, NULL);
-        free(im->views); vkDestroyImage(G.dev, im->image, NULL); vkFreeMemory(G.dev, im->mem, NULL);
-        memset(im, 0, sizeof *im);
+    Image *im = G.open ? image_at(id) : NULL;
+    if (im) {
+        int busy = flush_locked();   /* nothing recorded may still use it */
+        G.live_images--;
+        if (busy) im->live = 0;      /* the GPU did not take or finish the work: the image may be in use, it is left there and its slot with it */
+        else {
+            destroy_image(im); memset(im, 0, sizeof *im);
+            if (id + MAX_IMAGES > id) { im->id = id + MAX_IMAGES; im->next_free = G.free_image; G.free_image = id & (MAX_IMAGES - 1); }   /* else the slot had 65536 images: it is not used again */
+        }
     }
     pthread_mutex_unlock(&G.mu);
 }
@@ -340,19 +383,37 @@ int nx2gpu_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t row_bytes, uint3
 /* Pixels (tightly packed) into one level of one layer: the region x, y, z with size w, h, d. The data goes through the ring and the copy is recorded: no wait, the draws that follow see it */
 static uint64_t ring_alloc(uint64_t bytes, uint64_t align, uint8_t **ptr);
 
+/* Whether a region lies inside one level of one layer. A copy past the edge writes outside the image's memory. The mip of a block-compressed image may end inside a block: a region given in whole blocks is cut to the edge,
+ * as Vulkan asks for */
+static int region_fits(const Image *im, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t z, uint32_t *w, uint32_t *h, uint32_t d)
+{
+    if (level >= im->levels || (!im->is3d && layer >= im->layers)) return 0;
+    uint32_t mw = im->w >> level, mh = im->h >> level, md = im->d >> level, pad = is_compressed(im->format) ? 3 : 0;
+    if (!mw) mw = 1;
+    if (!mh) mh = 1;
+    if (!md) md = 1;
+    if ((uint64_t)x + *w > ((mw + pad) & ~pad) || (uint64_t)y + *h > ((mh + pad) & ~pad) || (uint64_t)z + d > md) return 0;
+    if (x + *w > mw && x < mw) *w = mw - x;
+    if (y + *h > mh && y < mh) *h = mh - y;
+    return 1;
+}
+
 int nx2gpu_upload(uint32_t id, const void *pixels, uint64_t bytes, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || bytes + 64 > RING_BYTES) goto out;
+    Image *im = need_image(id);
+    if (!im) goto out;
+    if (!d) d = 1;
+    if (!region_fits(im, level, layer, x, y, z, &w, &h, d)) { snprintf(G.err, sizeof G.err, "the region does not fit the image"); goto out; }
+    if (bytes + 64 > RING_BYTES) { snprintf(G.err, sizeof G.err, "the region is larger than the ring"); goto out; }
     if (begin()) goto out;
     end_rendering();
     uint8_t *p; uint64_t o = ring_alloc(bytes ? bytes : 4, 16, &p);
     if (o == UINT64_MAX) { if (flush_locked() || begin()) goto out; o = ring_alloc(bytes ? bytes : 4, 16, &p); if (o == UINT64_MAX) goto out; }
     memcpy(p, pixels, bytes);
-    Image *im = &G.images[id];
     VkBufferImageCopy c = { .bufferOffset = o, .imageSubresource = { .aspectMask = im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = level, .baseArrayLayer = im->is3d ? 0 : layer, .layerCount = 1 },
-                            .imageOffset = { (int32_t)x, (int32_t)y, (int32_t)z }, .imageExtent = { w, h, d ? d : 1 } };
+                            .imageOffset = { (int32_t)x, (int32_t)y, (int32_t)z }, .imageExtent = { w, h, d } };
     vkCmdCopyBufferToImage(G.cb, G.ring, im->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     barrier_all();
     r = 0;
@@ -366,10 +427,10 @@ int nx2gpu_copy_image(uint32_t src, uint32_t dst, uint32_t slevel, uint32_t slay
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || src >= G.nimages || dst >= G.nimages || !G.images[src].live || !G.images[dst].live || begin()) goto out;
+    Image *s = need_image(src), *d = need_image(dst);
+    if (!s || !d || begin()) goto out;
     end_rendering();
     barrier_all();
-    Image *s = &G.images[src], *d = &G.images[dst];
     VkImageCopy c = { .srcSubresource = { s->aspect, slevel, s->is3d ? 0 : slayer, 1 }, .srcOffset = { so[0], so[1], so[2] }, .dstSubresource = { d->aspect, dlevel, d->is3d ? 0 : dlayer, 1 },
                       .dstOffset = { dof[0], dof[1], dof[2] }, .extent = { ext[0], ext[1], ext[2] } };
     vkCmdCopyImage(G.cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -384,11 +445,12 @@ int nx2gpu_read(uint32_t id, void *out, uint64_t bytes)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || bytes > STAGING_BYTES) goto out;
+    Image *im = need_image(id);
+    if (!im) goto out;
+    if (bytes > STAGING_BYTES) { snprintf(G.err, sizeof G.err, "the region is larger than the staging buffer"); goto out; }
     if (begin()) goto out;
     end_rendering();
     barrier_all();
-    Image *im = &G.images[id];
     VkBufferImageCopy c = { .imageSubresource = { .aspectMask = im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 }, .imageExtent = { im->w, im->h, 1 } };
     vkCmdCopyImageToBuffer(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, G.stage, 1, &c);
     barrier_all();
@@ -405,11 +467,12 @@ int nx2gpu_read_region(uint32_t id, void *out, uint64_t bytes, uint32_t level, u
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || bytes > STAGING_BYTES) goto out;
+    Image *im = need_image(id);
+    if (!im) goto out;
+    if (bytes > STAGING_BYTES) { snprintf(G.err, sizeof G.err, "the region is larger than the staging buffer"); goto out; }
     if (begin()) goto out;
     end_rendering();
     barrier_all();
-    Image *im = &G.images[id];
     VkBufferImageCopy c = { .imageSubresource = { .aspectMask = im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = level, .baseArrayLayer = im->is3d ? 0 : layer, .layerCount = 1 },
                             .imageOffset = { x, y, z }, .imageExtent = { w, h, d ? d : 1 } };
     vkCmdCopyImageToBuffer(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, G.stage, 1, &c);
@@ -427,9 +490,9 @@ int nx2gpu_clear_color(uint32_t id, const float *rgba, uint32_t level, uint32_t 
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || begin()) goto out;
+    Image *im = need_image(id);
+    if (!im || begin()) goto out;
     end_rendering();
-    Image *im = &G.images[id];
     VkClearColorValue cv; memcpy(cv.float32, rgba, 16);
     VkImageSubresourceRange sr = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = level, .levelCount = nlevels ? nlevels : VK_REMAINING_MIP_LEVELS, .baseArrayLayer = im->is3d ? 0 : layer, .layerCount = nlayers ? nlayers : VK_REMAINING_ARRAY_LAYERS };
     vkCmdClearColorImage(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &sr);
@@ -444,11 +507,12 @@ int nx2gpu_clear_depth(uint32_t id, float depth, uint32_t stencil)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || id >= G.nimages || !G.images[id].live || begin()) goto out;
+    Image *im = need_image(id);
+    if (!im || begin()) goto out;
     end_rendering();
     VkClearDepthStencilValue cv = { depth, stencil };
-    VkImageSubresourceRange sr = { .aspectMask = G.images[id].aspect, .levelCount = VK_REMAINING_MIP_LEVELS, .layerCount = VK_REMAINING_ARRAY_LAYERS };
-    vkCmdClearDepthStencilImage(G.cb, G.images[id].image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &sr);
+    VkImageSubresourceRange sr = { .aspectMask = im->aspect, .levelCount = VK_REMAINING_MIP_LEVELS, .layerCount = VK_REMAINING_ARRAY_LAYERS };
+    vkCmdClearDepthStencilImage(G.cb, im->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &sr);
     barrier_all();
     r = 0;
 out:
@@ -456,9 +520,10 @@ out:
     return r;
 }
 
+/* The sampler of a texture binding, made once for its filters, wrap modes and limits. Not once per image: a device has a limited number of samplers (4000 on NVIDIA) and this list is walked at every draw */
 static VkSampler sampler_for(const Nx2Tex *t)
 {
-    uint64_t key = fnv(1469598103934665603ull, t, sizeof *t);
+    uint64_t key = fnv(fnv(1469598103934665603ull, &t->min_filter, offsetof(Nx2Tex, view_type) - offsetof(Nx2Tex, min_filter)), &t->border, sizeof t->border);
     for (uint32_t i = 0; i < G.nsamps; i++) if (G.samps[i].key == key) return G.samps[i].s;
     VkSamplerCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = (VkFilter)t->mag_filter, .minFilter = (VkFilter)t->min_filter, .mipmapMode = (VkSamplerMipmapMode)t->mip_mode,
                                .addressModeU = (VkSamplerAddressMode)t->wrap_s, .addressModeV = (VkSamplerAddressMode)t->wrap_t, .addressModeW = (VkSamplerAddressMode)t->wrap_r,
@@ -470,6 +535,8 @@ static VkSampler sampler_for(const Nx2Tex *t)
     G.samps[G.nsamps++] = (Samp){ key, s };
     return s;
 }
+
+uint32_t nx2gpu_samplers(void) { return G.nsamps; }
 
 /* The descriptor set layout of a draw: one binding per buffer (uniform or storage) and per texture */
 static uint64_t layout_key(const Nx2Buf *bufs, uint32_t nb, const Nx2Tex *tex, uint32_t nt, const Nx2Img *imgs, uint32_t ni)
@@ -515,20 +582,20 @@ static int fill_writes(Nx2Buf *bufs, uint32_t nb, const Nx2Tex *tex, uint32_t nt
                                            .descriptorType = bufs[i].kind ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &bi[i] };
     }
     for (uint32_t i = 0; i < nt; i++) {
-        uint32_t id = tex[i].image;
-        if (id >= G.nimages || !G.images[id].live) return 1;
+        Image *im = image_at(tex[i].image);
+        if (!im) return 1;
         VkSampler s = sampler_for(&tex[i]);
         if (!s) return -1;
-        VkImageView v = view_of(&G.images[id], (VkImageViewType)tex[i].view_type, tex[i].base_level, tex[i].nlevels, tex[i].base_layer, tex[i].nlayers, tex[i].aspect ? 4 : 0, tex[i].swz);
+        VkImageView v = view_of(im, (VkImageViewType)tex[i].view_type, tex[i].base_level, tex[i].nlevels, tex[i].base_layer, tex[i].nlayers, tex[i].aspect ? 4 : 0, tex[i].swz);
         if (!v) return -1;
         ii[i] = (VkDescriptorImageInfo){ s, v, VK_IMAGE_LAYOUT_GENERAL };
         wr[nw++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = tex[i].binding, .descriptorCount = 1,
                                            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[i] };
     }
     for (uint32_t i = 0; i < ni; i++) {
-        uint32_t id = imgs[i].image;
-        if (id >= G.nimages || !G.images[id].live || !G.images[id].storage) return 1;
-        VkImageView v = view_of(&G.images[id], (VkImageViewType)imgs[i].view_type, imgs[i].level, 1, imgs[i].base_layer, imgs[i].nlayers, 0, NULL);
+        Image *im = image_at(imgs[i].image);
+        if (!im || !im->storage) return 1;
+        VkImageView v = view_of(im, (VkImageViewType)imgs[i].view_type, imgs[i].level, 1, imgs[i].base_layer, imgs[i].nlayers, 0, NULL);
         if (!v) return -1;
         ii[nt + i] = (VkDescriptorImageInfo){ VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL };
         wr[nw++] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = imgs[i].binding, .descriptorCount = 1,
@@ -636,14 +703,14 @@ int nx2gpu_draw(const Nx2Draw *d)
     pthread_mutex_lock(&G.mu);
     int r = -1;
     VkFormat color_fmt[MAX_TARGETS], depth_fmt = VK_FORMAT_UNDEFINED;
-    uint32_t topo;
+    uint32_t topo; Image *targets[MAX_TARGETS], *depth = NULL;
     if (!G.open || !d->vs || d->vs >= G.nshaders || (d->ps && d->ps >= G.nshaders) || (d->tcs && d->tcs >= G.nshaders) || (d->tes && d->tes >= G.nshaders) || (d->gs && d->gs >= G.nshaders) || d->ntargets > MAX_TARGETS) goto out;
     if ((topo = topology_of(d->topology)) == UINT32_MAX) { G.skipped++; r = 1; goto out; }
     for (uint32_t i = 0; i < d->ntargets; i++) {
-        if (d->targets[i].image >= G.nimages || !G.images[d->targets[i].image].live) { G.skipped++; r = 1; goto out; }
-        color_fmt[i] = G.images[d->targets[i].image].format;
+        if (!(targets[i] = image_at(d->targets[i].image))) { G.skipped++; r = 1; goto out; }
+        color_fmt[i] = targets[i]->format;
     }
-    if (d->depth.image) { if (d->depth.image >= G.nimages || !G.images[d->depth.image].live) { G.skipped++; r = 1; goto out; } depth_fmt = G.images[d->depth.image].format; }
+    if (d->depth.image) { if (!(depth = image_at(d->depth.image))) { G.skipped++; r = 1; goto out; } depth_fmt = depth->format; }
     if (!d->ntargets && !d->depth.image) { G.skipped++; r = 1; goto out; }
     if (begin()) goto out;
 
@@ -717,18 +784,17 @@ int nx2gpu_draw(const Nx2Draw *d)
         end_rendering();
         VkRenderingAttachmentInfo ca[MAX_TARGETS], da = { .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         for (uint32_t i = 0; i < d->ntargets; i++) {
-            Image *ti = &G.images[d->targets[i].image];
-            VkImageView v = view_of(ti, VK_IMAGE_VIEW_TYPE_2D, d->targets[i].level, 1, d->targets[i].layer, 1, 2, NULL);
+            VkImageView v = view_of(targets[i], VK_IMAGE_VIEW_TYPE_2D, d->targets[i].level, 1, d->targets[i].layer, 1, 2, NULL);
             if (!v) goto out;
             ca[i] = (VkRenderingAttachmentInfo){ .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE };
         }
         if (d->depth.image) {
-            VkImageView v = view_of(&G.images[d->depth.image], VK_IMAGE_VIEW_TYPE_2D, d->depth.level, 1, d->depth.layer, 1, 2, NULL);
+            VkImageView v = view_of(depth, VK_IMAGE_VIEW_TYPE_2D, d->depth.level, 1, d->depth.layer, 1, 2, NULL);
             if (!v) goto out;
             da = (VkRenderingAttachmentInfo){ .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE };
         }
-        const Nx2Target *t0 = d->ntargets ? &d->targets[0] : &d->depth;
-        uint32_t w = G.images[t0->image].w >> t0->level, h = G.images[t0->image].h >> t0->level;
+        const Image *im0 = d->ntargets ? targets[0] : depth; uint32_t level0 = d->ntargets ? d->targets[0].level : d->depth.level;
+        uint32_t w = im0->w >> level0, h = im0->h >> level0;
         if (!w) w = 1;
         if (!h) h = 1;
         VkRenderingInfo ri = { .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = { { 0, 0 }, { w, h } }, .layerCount = 1, .colorAttachmentCount = d->ntargets, .pColorAttachments = ca,
@@ -856,8 +922,8 @@ int nx2gpu_present(uint32_t id)
 {
     pthread_mutex_lock(&G.mu);
     int r = -1;
-    if (!G.open || !W.open || id >= G.nimages || !G.images[id].live || is_depth_format(G.images[id].format)) goto out;
-    Image *im = &G.images[id];
+    Image *im = need_image(id);
+    if (!im || !W.open || is_depth_format(im->format)) goto out;
     int srgb = im->format == VK_FORMAT_R8G8B8A8_SRGB || im->format == VK_FORMAT_B8G8R8A8_SRGB;
     if ((!W.sc || W.srgb != srgb) && window_make_swapchain(srgb)) goto out;
     uint32_t idx = 0;
@@ -946,4 +1012,4 @@ out:
     return r;
 }
 
-void nx2gpu_stats(uint64_t *out) { out[0] = G.draws; out[1] = G.flushes; out[2] = G.skipped; out[3] = G.nimages; out[4] = G.nshaders; out[5] = G.npipes; }
+void nx2gpu_stats(uint64_t *out) { out[0] = G.draws; out[1] = G.flushes; out[2] = G.skipped; out[3] = G.live_images; out[4] = G.nshaders; out[5] = G.npipes; }
