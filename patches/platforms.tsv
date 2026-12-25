@@ -127,3 +127,4 @@ file	class	note
 0138-linux-tests-nx-extract-gives-the-title-id-with-c.patch	linux	Tests and a fixture of the Linux chain only
 0139-linux-tests-prove-again-that-no-registered-patch.patch	linux	A test of the Linux conversion only
 0140-linux-tests-two-exact-exemptions-in-the-check-fo.patch	linux	A test of the Linux chain, which has no Apple counterpart
+0141-docs-linux-the-translator-is-built-from-an-edite.patch	linux	The Linux architecture page only

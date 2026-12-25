@@ -6,10 +6,13 @@ Subject: [PATCH] Linux host: build the shader translator without the options
 
 The engine's translator now makes a shader read buffer bounds and offsets
 from constant banks 25 to 27, takes the first stores out of a compute
-shader for the host to write, and follows addresses read from memory
-through a host pool table. Only nvn_mtl.m provides these. On Vulkan the
-tables read as zeros, so every storage buffer load gave 0 and every store
-was dropped, with no error.
+shader for the host to write, follows addresses read from memory through a
+host pool table, and answers a query of a texture's size or sample count
+through a computed handle from a table of the whole texture pool. Only
+nvn_mtl.m provides these. On Vulkan the first tables read as zeros, so
+every storage buffer load gave 0 and every store was dropped, with no
+error. The last one is not even listed among the shader's resources, so
+nothing was bound and the process died.
 
 nvn_spirv.py now builds the translator from a copy of the engine's sources
 with these options removed (LINUX_EDITS), and stops with the file named
@@ -18,22 +21,33 @@ changed. The build and the translated shaders are kept in a folder named
 after the sources, so an engine update no longer runs the translator built
 before it, which is what hid this on a machine that had one.
 
+translate() also refuses any shader that uses a buffer, texture or image
+binding that is neither the support buffer nor listed in res.json, or that
+needs what only the Mac host fills. The reason names the resource and goes
+through the same count as other refusals. A binding that is declared and
+never used is accepted: the translator declares c0 in every compute shader
+with a storage buffer.
+
+Results are written to the cache under a temporary name and then moved, so
+a process killed in the middle no longer leaves half a file that every
+later run fails on.
+
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 Upstream-Status: fork-only
 Reason: The translator's Metal options need tables that the Linux Vulkan host does not bind, and dropped every storage buffer store
 Issue: Sunshine-Off/NX2Linux#67
 ---
- dm/tools/nvn_spirv.py            |  78 ++++++++++++++---
- dm/tools/tests/test_nvn_spirv.py | 143 +++++++++++++++++++++++++++++++
- 2 files changed, 207 insertions(+), 14 deletions(-)
+ dm/tools/nvn_spirv.py            | 125 +++++++++++++--
+ dm/tools/tests/test_nvn_spirv.py | 251 +++++++++++++++++++++++++++++++
+ 2 files changed, 361 insertions(+), 15 deletions(-)
  create mode 100644 dm/tools/tests/test_nvn_spirv.py
 
 diff --git a/dm/tools/nvn_spirv.py b/dm/tools/nvn_spirv.py
-index 20acf1c4..c735e4b9 100644
+index 20acf1c4..7e6fa3d1 100644
 --- a/dm/tools/nvn_spirv.py
 +++ b/dm/tools/nvn_spirv.py
-@@ -2,14 +2,29 @@
+@@ -2,14 +2,33 @@
  the translator the Mach host uses for Metal (engine/dm/gfx/tools/dmsh_xlate, Ryujinx.Graphics.Shader, run by dotnet), which emits SPIR-V for Vulkan: here that SPIR-V is used as it is, where
  the Mach chain converts it to MSL. The job is built as dmsh_build.py job_for builds it (vertex shaders in two parts merged, the 0x30 header stripped, c1 passed for jump tables, early fragment
  tests). Without a game profile's answer table (shader_facts.tsv) the translator's queries (texture types, attribute types, fragment output types) use its defaults.
@@ -52,23 +66,27 @@ index 20acf1c4..c735e4b9 100644
 +XLATE_SRC, RYUJINX_SRC = 'gfx/tools/dmsh_xlate', 'third_party/ryujinx'   # under dm/: the translator's own project and the library it references by that relative path
 +XLATE_DIR = Path(os.environ.get('NX2LINUX_XLATE_DIR', Path.home() / '.cache/nx2linux/xlate'))
  CACHE = Path(os.environ.get('NX2LINUX_SPIRV_CACHE', Path.home() / '.cache/nx2linux/spirv-debug'))
-+JOB_FORMAT = 1   # raise it when make_job asks the translator for something else: its earlier results are then not read again
++JOB_FORMAT = 1   # raise it when make_job asks the translator for something else or unserved refuses something else: earlier results are then not read again
 +# What the Linux build of the translator leaves out: (file under dm/, text that occurs once in it, its replacement). Each option makes a shader depend on something the Mac host (nvn_mtl.m) gives it and
 +# the Linux host does not. The bounds and the offsets come from tables in constant banks 25, 26 and 27, which read as zeros here: every storage buffer load gave 0 and every store was dropped. The first
 +# stores are taken out of a compute shader for the host to write. An address the shader loads from memory goes through the host's pool table and a physical pointer, which needs a device feature the
 +# GPU library does not enable: refusing that table is the path the translator has for such an access when it has no buffer left (a load reads 0, a store does nothing), and what it did before it had one.
-+# Without the bounds an access past a buffer is what the device makes of it, as before the engine had them: on Vulkan they are a device feature (robustBufferAccess), which the GPU library does not turn on
++# Without the bounds an access past a buffer is what the device makes of it, as before the engine had them: on Vulkan they are a device feature (robustBufferAccess), which the GPU library does not turn on.
++# A query of a texture's size or sample count through a handle the shader computes is answered from a storage buffer with the facts of the whole texture pool, which only nvn_mtl.m fills and which the
++# translator does not even list among the shader's resources: bound to nothing, the draw read an address that is not there and the process died. Without it the query takes the path of any other access
++# through such a handle (an array of the pool's textures), which the GPU backend refuses and counts
 +_RYU_TRANSLATION = f'{RYUJINX_SRC}/src/Ryujinx.Graphics.Shader/Translation'
 +LINUX_EDITS = (
 +    (f'{XLATE_SRC}/Program.cs', '(job["rt"] != null ? 0 : TranslationFlags.MetalUniformBounds | TranslationFlags.MetalBufferImageBias | TranslationFlags.MetalStorageBounds) |', ''),
 +    (f'{XLATE_SRC}/Program.cs', '((string)job["stage"] == "cs" && job["mesh_stage"] == null && job["rt"] == null && job["geometry_topology"] == null && job["local"] is JsonArray ? TranslationFlags.MetalFirstStore : 0) |', ''),
 +    (f'{_RYU_TRANSLATION}/ResourceManager.cs', 'if (!TryGetSbSlot((byte)sbCbSlot, (ushort)sbCbOffset, out int slot))',
 +     'if (sbCbSlot == Optimizations.GlobalToStorage.GmemMapCbSlot || !TryGetSbSlot((byte)sbCbSlot, (ushort)sbCbOffset, out int slot))'),
++    (f'{_RYU_TRANSLATION}/Optimizations/BindlessElimination.cs', 'if (pooled && gpuAccessor.QueryTextureArrayLengthFromPool() > NvnSlotArrayLength &&', 'if (false && pooled &&'),
 +)
  SPH_MAGIC = bytes.fromhex('78563412')
  SHADER_TYPES = {0: 'vs', 1: 'vs', 2: 'tcs', 3: 'tes', 4: 'gs', 5: 'ps'}   # SPH shader type (word 0, bits 10..13); type 0 is a vertex shader, in two parts when the control section says so
  
-@@ -88,25 +103,60 @@ def make_job(key, stage, ctl, code, workdir):
+@@ -88,25 +107,68 @@ def make_job(key, stage, ctl, code, workdir):
      return job
  
  
@@ -117,10 +135,18 @@ index 20acf1c4..c735e4b9 100644
 +            if not dll.exists(): raise   # else another process built it meanwhile
 +    finally: shutil.rmtree(work, ignore_errors=True)
 +    return dll
++
++
++def _keep(cache, work, name, data):
++    """Writes a result into the cache: whole under a name no other process has (the working folder's), then moved, so a process killed in the middle leaves nothing under the name the next run reads"""
++    tmp = cache / f'{os.path.basename(work)}.{name}'
++    try: tmp.write_bytes(data); os.replace(tmp, cache / name)
++    finally: tmp.unlink(missing_ok=True)
  
  
  def translate(shaders):
      """shaders: [(key, ctl, code)] → {key: (spirv bytes, resources dict)} for the ones that translate (the others are missing, their reason in the error list of the second result).
++    A shader that needs what this host does not bind is one of those: drawn with, it would read an address that is not there and take the process down (unserved).
      Already translated keys come from the cache; the rest go through one dotnet process"""
 -    CACHE.mkdir(parents=True, exist_ok=True)
 +    cache = CACHE / translator_id(); cache.mkdir(parents=True, exist_ok=True)
@@ -135,7 +161,7 @@ index 20acf1c4..c735e4b9 100644
              if spv.exists() and res.exists(): out[key] = (spv.read_bytes(), json.loads(res.read_text())); continue
              stage = stage_of(code, ctl)
              if stage not in ('vs', 'ps', 'gs', 'tcs', 'tes', 'cs'): errors[key] = f'stage {stage!r} is not translated yet'; continue
-@@ -116,9 +166,9 @@ def translate(shaders):
+@@ -116,9 +178,9 @@ def translate(shaders):
                  jobs.append(job)
              except TranslateError as e: errors[key] = str(e)
          if jobs:
@@ -147,29 +173,74 @@ index 20acf1c4..c735e4b9 100644
              for line in p.stderr.splitlines():
                  if line.startswith('[RED] '):
                      key, _, why = line[6:].partition(': ')
-@@ -126,7 +176,7 @@ def translate(shaders):
+@@ -126,8 +188,11 @@ def translate(shaders):
              for j in jobs:
                  k = j['key']; spv, res = Path(work) / f'{k}.spv', Path(work) / f'{k}.res.json'
                  if spv.exists() and res.exists():
 -                    shutil.copy(spv, CACHE / f'{k}.spv'); shutil.copy(res, CACHE / f'{k}.res.json')
-+                    shutil.copy(spv, cache / f'{k}.spv'); shutil.copy(res, cache / f'{k}.res.json')
-                     out[k] = (spv.read_bytes(), json.loads(res.read_text()))
+-                    out[k] = (spv.read_bytes(), json.loads(res.read_text()))
++                    data, info = spv.read_bytes(), json.loads(res.read_text())
++                    why = unserved(data, info)
++                    if why: errors[k] = why; continue   # not kept either
++                    _keep(cache, work, spv.name, data); _keep(cache, work, res.name, res.read_bytes())
++                    out[k] = (data, info)
                  else: errors.setdefault(k, f'no output (dotnet exit {p.returncode})')
      finally:
+         shutil.rmtree(work, ignore_errors=True)
+@@ -160,6 +225,36 @@ def _instructions(spirv):
+     return list(w[:5]), out
+ 
+ 
++GPU_BANKS = 18   # c0 to c17: a constant bank above them is a table the translator wants from its host, not one a game has
++BOUND_CLASSES = {0, 2, 9, 12}   # SPIR-V storage classes of what a host binds: UniformConstant (textures, images), Uniform, PushConstant, StorageBuffer
++POINTER_AT = {60: (3,), 61: (3,), 62: (1,), 63: (1, 2), 65: (3,), 66: (3,), 67: (3,), 68: (3,), 70: (3,), 83: (3,)}   # the words of an instruction that can name such a variable (image texel pointer, load, store, copy, access chains, array length, object copy). In the arguments of a call (57) any word can
++
++
++def unserved(spirv, res):
++    """What a translated shader needs and the Linux host does not give it, in words, or None. The backend binds the support buffer (binding 0) and what res lists (nvn_gpu.py bind_resources), all in
++    descriptor set 0. Vulkan asks for a binding only where the shader uses the variable: the translator also declares buffers it ends up not reading (c0, for the address of a storage buffer) and leaves
++    those out of res, so what counts here is a use inside a function, not a declaration. Then what res lists and only the Mac host fills: tables in constant banks the GPU does not have, stores left to
++    the host, raw pointers. Not covered: an array of textures (a handle read from a table at a computed place) is one entry of res and gets one descriptor, so any index but 0 reads one that was never written"""
++    _, ins = _instructions(spirv)
++    listed = {0} | {e['binding'] for group in ('cbufs', 'sbufs', 'textures', 'images') for e in res[group]}
++    names, places, variables, used, body = {}, {}, set(), set(), False
++    for x in ins:
++        op = x[0] & 0xFFFF
++        if op == 5: names[x[1]] = struct.pack(f'<{len(x) - 2}I', *x[2:]).split(b'\0')[0].decode(errors='replace')   # OpName
++        elif op == 71 and x[2] in (33, 34): places[x[1], x[2]] = x[3]   # OpDecorate Binding, DescriptorSet
++        elif op == 59 and x[3] in BOUND_CLASSES: variables.add(x[2])
++        elif op == 17 and x[1] == 5347: return 'the Linux host does not serve raw pointers'   # PhysicalStorageBufferAddresses
++        elif op == 54: body = True   # the first function: declarations are over
++        elif body: used.update(variables.intersection(x[4:] if op == 57 else [x[i] for i in POINTER_AT.get(op, ()) if i < len(x)]))
++    for v in sorted(used):
++        binding, group = places.get((v, 33)), places.get((v, 34), 0)
++        if binding not in listed or group: return f'the Linux host does not bind {names.get(v) or "a resource"} (binding {binding}{f" of set {group}" if group else ""})'
++    for bank in [e['slot'] for e in res['cbufs']] + [e['cb_slot'] for e in res['sbufs']]:
++        if bank >= GPU_BANKS: return f'the Linux host does not fill constant bank {bank}'
++    if 'first_store' in res: return 'the Linux host does not make the stores left to it (first_store)'
++    return None
++
++
+ def _string_words(s): b = s.encode() + b'\0'; b += b'\0' * (-len(b) % 4); return list(struct.unpack(f'<{len(b) // 4}I', b))
+ 
+ 
 diff --git a/dm/tools/tests/test_nvn_spirv.py b/dm/tools/tests/test_nvn_spirv.py
 new file mode 100644
-index 00000000..dcaece02
+index 00000000..b6b94a61
 --- /dev/null
 +++ b/dm/tools/tests/test_nvn_spirv.py
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,251 @@
 +"""nvn_spirv: the shader translator as the Linux host builds it. The engine's translator is written for the Mac host: its options make a shader read bounds and offsets from constant banks 25 to 27, leave
 +stores for the host to write and follow raw addresses through a pool table, which only nvn_mtl.m provides. On Linux those tables read as zeros, so a shader would load 0 and store nothing without an
-+error. Proven here: LINUX_EDITS still finds its text in the engine's sources, no option of that kind is left, and shaders translated by the result use only what nvn_gpu.py binds and give the right
-+numbers on a Vulkan device. The shaders are written below, instruction by instruction: no game data.
-+Needs dotnet for the translated shaders and the GPU library with a software Vulkan device for the last one; skipped with the reason otherwise."""
++error, or are not bound at all, and the process dies. Proven here: LINUX_EDITS still finds its text in the engine's sources, no option of that kind is left, a shader that needs what nvn_gpu.py does not
++bind is refused and not drawn, and shaders translated by the result use only what it binds and give the right numbers on a Vulkan device. The shaders are written below, instruction by instruction: no
++game data.
++Needs dotnet for the translated shaders and the GPU library with a software Vulkan device for the ones that run; skipped with the reason otherwise."""
++import json
 +import re
 +import shutil
 +import struct
++import subprocess
 +import sys
 +import tempfile
 +import unittest
@@ -196,6 +267,8 @@ index 00000000..dcaece02
 +def ldg(rd, ra, offset, size=4): return base('Ldg') | size << 48 | 1 << 45 | offset << 20 | 7 << 16 | ra << 8 | rd       # LDG.E Rd, [Ra + offset] (size 4: 32 bits, 5: 64 bits)
 +def stg(rs, ra, offset): return base('Stg') | 4 << 48 | 1 << 45 | offset << 20 | 7 << 16 | ra << 8 | rs                    # STG.E.32 [Ra + offset], Rs
 +
++def txqb(rd, ra, mask, query): return base('TxqB') | query << 22 | mask << 31 | 7 << 16 | ra << 8 | rd                       # TXQ.B Rd, Ra (query 1: the size, 2: the sample count), the handle in Ra
++
 +
 +def program(*ops):
 +    ops, words = [*ops, base('Exit') | 7 << 16 | 15], []
@@ -211,6 +284,10 @@ index 00000000..dcaece02
 +    'copy': program(*BUFFER, ldg(4, 2, 0x10), stg(4, 2, 0x20)),                               # word 8 = word 4
 +    'uniform': program(*BUFFER, THREAD_ID, ldc(4, 0x10, 3, 5), stg(4, 2, 0x24)),              # word 9 = uniform buffer 0, at a computed offset
 +    'pointer': program(*BUFFER, ldg(6, 2, 8, size=5), ldg(4, 6, 0), stg(4, 2, 0x28)),         # word 10 = what the address in words 2 and 3 points at
++}
++QUERIES = {   # a texture's size and its sample count, through a handle read from storage buffer 0
++    'size': program(*BUFFER, ldg(6, 2, 8), ldc(7, 0, 3), txqb(8, 6, 3, 1), stg(8, 2, 0x20), stg(9, 2, 0x24)),
++    'samples': program(*BUFFER, ldg(6, 2, 8), ldc(7, 0, 3), txqb(8, 6, 4, 2), stg(8, 2, 0x20)),
 +}
 +CONTROL = bytearray(0x800); struct.pack_into('<3I', CONTROL, nv.COMPUTE_LOCAL_AT, 1, 1, 1)
 +CONTROL = bytes(CONTROL)
@@ -243,9 +320,94 @@ index 00000000..dcaece02
 +        self.assertNotEqual(ident(LINUX_EDITS=nv.LINUX_EDITS[1:]), now)
 +
 +
++def module(use=(61, 1, 9, 4), name='table', binding=4, group=0, storage=12, capability=1):
++    """As much of a SPIR-V module as unserved reads: one variable (id 4) with its name and binding, and a function that holds one instruction (its opcode, then its words). Not a valid shader"""
++    ins = [(17, capability), (5, 4, *nv._string_words(name)), (71, 4, 34, group), *([(71, 4, 33, binding)] if binding is not None else []), (59, 3, 4, storage), (54, 1, 5, 0, 2), (248, 6), use, (253,), (56,)]
++    words = [0x07230203, 0x10300, 0, 100, 0, *(w for op, *rest in ins for w in ((len(rest) + 1) << 16 | op, *rest))]
++    return struct.pack(f'<{len(words)}I', *words)
++
++
++def resources(**groups): return {'cbufs': [], 'sbufs': [], 'textures': [], 'images': [], 'stage': 'cs', **groups}
++
++
++class Unserved(unittest.TestCase):
++    """A binding that nvn_gpu.py does not provide is refused before a draw can use it"""
++    USES = {'load': (61, 1, 9, 4), 'store': (62, 4, 9), 'copy to': (63, 4, 9), 'copy from': (63, 9, 4), 'access chain': (65, 1, 9, 4, 7), 'array length': (68, 1, 9, 4, 0), 'image texel pointer': (60, 1, 9, 4, 7, 8), 'argument of a call': (57, 1, 9, 5, 7, 4)}
++
++    def test_a_binding_the_shader_uses_and_res_does_not_list(self):
++        for how, use in self.USES.items():
++            for storage in sorted(nv.BOUND_CLASSES):
++                with self.subTest(how, storage=storage): self.assertEqual(nv.unserved(module(use, storage=storage), resources()), 'the Linux host does not bind table (binding 4)')
++        self.assertEqual(nv.unserved(module(binding=None), resources()), 'the Linux host does not bind table (binding None)')
++
++    def test_what_the_backend_binds_is_accepted(self):
++        for group, entry in {'cbufs': {'slot': 3}, 'sbufs': {'cb_slot': 0}, 'textures': {}, 'images': {}}.items():
++            with self.subTest(group):
++                self.assertIsNone(nv.unserved(module(), resources(**{group: [{'binding': 4, **entry}]})))
++                self.assertIsNotNone(nv.unserved(module(), resources(**{group: [{'binding': 5, **entry}]})))
++        self.assertIsNone(nv.unserved(module(binding=0), resources()))   # the support buffer
++
++    def test_a_declaration_without_a_use_needs_no_binding(self):
++        self.assertIsNone(nv.unserved(module(use=(61, 1, 9, 8)), resources()))
++        self.assertIsNone(nv.unserved(module(use=(65, 1, 4, 8, 4)), resources()))    # the variable's number as a result, then as an index: not its pointer
++        self.assertIsNone(nv.unserved(module(use=(81, 1, 9, 8, 4)), resources()))    # the variable's number as a literal
++        self.assertIsNone(nv.unserved(module(storage=1), resources()))               # an input of the stage: no binding to give
++
++    def test_another_descriptor_set_does_not_exist(self):
++        self.assertEqual(nv.unserved(module(group=1), resources(sbufs=[{'binding': 4, 'cb_slot': 0}])), 'the Linux host does not bind table (binding 4 of set 1)')
++
++    def test_what_res_lists_and_only_the_mac_host_fills(self):
++        for bank in (24, 25, 26, 27): self.assertEqual(nv.unserved(module(binding=0), resources(cbufs=[{'binding': 4, 'slot': bank}])), f'the Linux host does not fill constant bank {bank}')
++        self.assertIsNone(nv.unserved(module(binding=0), resources(cbufs=[{'binding': 4, 'slot': 17}])))
++        self.assertEqual(nv.unserved(module(binding=0), resources(sbufs=[{'binding': 4, 'cb_slot': 255}])), 'the Linux host does not fill constant bank 255')
++        self.assertIn('first_store', nv.unserved(module(binding=0), resources(first_store=[])))
++        self.assertIn('raw pointers', nv.unserved(module(binding=0, capability=PHYSICAL_POINTERS), resources()))
++
++
++class Kept(unittest.TestCase):
++    """translate() around a translator that is a function of this test: what it refuses and what it leaves in the cache"""
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory(prefix='nx2linux-kept-'); self.addCleanup(tmp.cleanup)
++        self.cache, self.runs = Path(tmp.name) / 'spirv', []
++        self.results = {'good': (module(binding=0), resources()), 'bad': (module(), resources())}
++        for name, value in {'CACHE': self.cache, 'translator_id': lambda: 'id', 'ensure_translator': lambda: Path('dmsh_xlate.dll')}.items():
++            p = mock.patch.object(nv, name, value); p.start(); self.addCleanup(p.stop)
++        p = mock.patch.object(nv.subprocess, 'run', self.dotnet); p.start(); self.addCleanup(p.stop)
++
++    def dotnet(self, argv, **_):
++        jobs = json.loads(Path(argv[2]).read_text()); self.runs.append([j['key'] for j in jobs])
++        for j in jobs:
++            spv, res = self.results[j['key']]
++            (Path(argv[3]) / (j['key'] + '.spv')).write_bytes(spv); (Path(argv[3]) / (j['key'] + '.res.json')).write_text(json.dumps(res))
++        return subprocess.CompletedProcess(argv, 0, '', '')
++
++    def translate(self, *keys): return nv.translate([(k, CONTROL, SHADERS['copy']) for k in keys])
++    def kept(self): return sorted(p.name for p in (self.cache / 'id').iterdir())
++
++    def test_a_refused_shader_is_an_error_and_is_not_kept(self):
++        for _ in range(2):   # refused again by the next run, which does not find it in the cache
++            out, errors = self.translate('good', 'bad')
++            self.assertEqual((out, errors), ({'good': self.results['good']}, {'bad': 'the Linux host does not bind table (binding 4)'}))
++            self.assertEqual(self.kept(), ['good.res.json', 'good.spv'])
++        self.assertEqual(self.runs, [['good', 'bad'], ['bad']])
++
++    def test_a_process_killed_while_it_writes_leaves_no_half_of_a_result(self):
++        write = Path.write_bytes
++        for cut in ('good.spv', 'good.res.json'):
++            def half(path, data):
++                write(path, data[:len(data) // 2] if path.parent.name == 'id' and path.name.endswith(cut) else data)
++                if path.parent.name == 'id' and path.name.endswith(cut): raise KeyboardInterrupt
++            with self.subTest(cut):
++                with mock.patch.object(Path, 'write_bytes', half), mock.patch.object(Path, 'unlink'):   # killed: nothing is tidied up either
++                    with self.assertRaises(KeyboardInterrupt): self.translate('good')
++                self.assertNotIn('good.res.json', self.kept())
++                self.assertEqual(self.translate('good'), ({'good': self.results['good']}, {}))
++                for p in (self.cache / 'id').iterdir(): p.unlink()
++
++
 +class Memory:
 +    """The game's memory for the GPU backend, and the shaders by key"""
-+    def __init__(self): self.mem, self.shader_bytes, self.o, self.hz, self.lines = bytearray(0x4000), {k: (CONTROL, c) for k, c in SHADERS.items()}, {}, self, []
++    def __init__(self, shaders): self.mem, self.shader_bytes, self.o, self.hz, self.lines = bytearray(0x4000), {k: (CONTROL, c) for k, c in shaders.items()}, {}, self, []
 +    def rd(self, a, n): return bytes(self.mem[a:a + n])
 +    def wr(self, a, b): self.mem[a:a + len(b)] = b
 +    def log(self, line): self.lines.append(line)
@@ -289,7 +451,7 @@ index 00000000..dcaece02
 +        import horizon_gpu as hg, nvn_gpu
 +        try: gpu = hg.Gpu(software=True)
 +        except hg.GpuError as e: self.skipTest(f'no GPU library or software Vulkan device: {e}')
-+        n = Memory()
++        n = Memory(SHADERS)
 +        words = lambda a, c: struct.unpack(f'<{c}I', n.rd(a, 4 * c))
 +        n.wr(0x1000, struct.pack('<12I', 0, 0, 0x3000, 0, 0xCAFE, *[7] * 7))   # the storage buffer: words 2 and 3 are an address, words 8 to 10 are written by the shaders
 +        n.wr(0x2000, struct.pack('<8I', *range(100, 108)))                      # the uniform buffer
@@ -301,6 +463,20 @@ index 00000000..dcaece02
 +        self.assertEqual(words(0x1000 + 32, 2), (0xCAFE, 104))
 +        self.assertEqual(words(0x1000 + 40, 1), (0,))   # not served yet: a load through an address the shader read from memory gives 0, and says so in the notes of the translation
 +        self.assertTrue(any('Failed to reserve storage buffer' in note for note in self.out['pointer'][1]['notes']))
++
++    def test_a_query_of_the_texture_pool_is_refused_and_counted(self):
++        """The Mac host's answer is a storage buffer that the translator does not list: with it these two took the process down"""
++        out, errors = nv.translate([(k, CONTROL, c) for k, c in QUERIES.items()])
++        self.assertEqual((sorted(out), errors), (sorted(QUERIES), {}))
++        for key, (spv, _) in out.items(): self.assertNotIn(b'nvn_texture_query', spv, key)
++        import horizon_gpu as hg, nvn_gpu
++        try: gpu = hg.Gpu(software=True)
++        except hg.GpuError as e: self.skipTest(f'no GPU library or software Vulkan device: {e}')
++        n = Memory(QUERIES); n.wr(0x1000, struct.pack('<12I', 0, 0, 5, 0, *[7] * 8)); before = bytes(n.mem)
++        back = nvn_gpu.GpuBackend(n, gpu=gpu)
++        for key in QUERIES: back.dispatch({'cs_program': key, 'ssbo': {(5, 0): (0x1000, 48)}, 'ubo': {(5, 0): (0x2000, 32)}}, {'groups': (1, 1, 1)})
++        self.assertEqual((back.failed, back.stats['skipped'], back.stats.get('dispatches', 0)), (dict.fromkeys(QUERIES, 'more than 31 resources'), {'shader more than 31 resources': 2}, 0))
++        self.assertEqual(bytes(n.mem), before)
 +
 +
 +if __name__ == '__main__':
