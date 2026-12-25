@@ -74,6 +74,50 @@ class Pipeline(unittest.TestCase):
         rc, text, _ = cli(*self.args(out))
         self.assertEqual(rc, 0); self.assertIn('[modules] start', text); self.assertIn('[extract] skipped', text)
 
+    def test_modules_of_another_converter_are_made_again(self):
+        out = self.tmp / 'conv'; cli(*self.args(out))
+        with patch.object(nb, 'converter_id', return_value='the engine moved on'):
+            rc, text, _ = cli(*self.args(out))
+        self.assertEqual(rc, 0); self.assertIn('[extract] skipped', text); self.assertIn('[modules] start', text)
+
+    def test_the_converter_is_every_engine_module_a_conversion_runs(self):
+        out = self.tmp / 'loaded'; cli(*self.args(out))
+        code = ("import sys; from pathlib import Path; tools, nso, to = sys.argv[1:]; sys.path.insert(0, tools); import elf_module; elf_module.convert_nso(nso, to, 'main')\n"
+                "print(*sorted(n for n, m in sys.modules.items() if n != '__main__' and getattr(m, '__file__', None) and Path(m.__file__).parent == Path(tools)))")
+        done = nb.subprocess.run([nx2linux.worker_python(), '-I', '-c', code, str(nb.TOOLS), str(out / f'{fx.TITLE_ID:016x}' / 'ExeFS' / 'main'), str(out / 'again')], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), sorted(nb.CONVERTER))
+
+    def test_a_merged_package_builds_the_game_in_it(self):
+        metas = (('Patch', fx.TITLE_ID | 0x800, 0x10000), ('Application', fx.TITLE_ID, 0), ('AddOnContent', fx.TITLE_ID + 0x1001, 0))
+        pkg = fx.make(self.tmp / 'merged', metas=metas)
+        rc, text, err = cli('build', str(pkg.path), '--keys', str(pkg.keys), '--out', str(self.tmp / 'm'), '--stop-after', 'extract')
+        self.assertEqual(rc, 0, text + err)
+        self.assertEqual([p.name for p in (self.tmp / 'm').iterdir()], [f'{fx.TITLE_ID:016x}'])
+        self.assertEqual((self.tmp / 'm' / f'{fx.TITLE_ID:016x}' / 'ExeFS' / 'main').read_bytes(), pkg.exefs['main'])
+
+    def test_several_games_in_a_package_the_lowest_is_built_and_the_others_named(self):
+        other = fx.TITLE_ID + 0x2000
+        pkg = fx.make(self.tmp / 'two', metas=(('Application', other, 0), ('Application', fx.TITLE_ID, 0)))
+        rc, text, err = cli('build', str(pkg.path), '--keys', str(pkg.keys), '--out', str(self.tmp / 't'), '--stop-after', 'extract')
+        self.assertEqual(rc, 0, text + err); self.assertIn(f'{fx.TITLE_ID:016x} is built and not {other:016x}', text)
+        rc, text, err = cli('extract', str(pkg.path), '--keys', str(pkg.keys), '--out', str(self.tmp / 'x'))
+        self.assertEqual(rc, 0, text + err); self.assertIn(f'{fx.TITLE_ID:016x} is extracted and not {other:016x}', err)
+
+    def test_an_update_in_place_of_the_game_is_named(self):
+        pkg = fx.make(self.tmp / 'upd', metas=(('Patch', fx.TITLE_ID | 0x800, 0x10000),))
+        for command, step, more in (('build', '[extract] ', ['--skip-recompile']), ('extract', '', [])):
+            with self.subTest(command):
+                rc, text, err = cli(command, str(pkg.path), '--keys', str(pkg.keys), '--out', str(self.tmp / 'u'), *more)
+                self.assertEqual(rc, 5, text + err)
+                self.assertIn(f'{command}: {step}the package holds no game, only: Patch {fx.TITLE_ID | 0x800:016x}', err)
+        self.assertFalse((self.tmp / 'u').exists())
+
+    def test_a_package_that_cannot_be_read_says_why(self):
+        bare = self.tmp / 'bare.nsp'; bare.write_bytes(fx.pfs0([('notes.txt', b'not an NCA' * 40)]))
+        rc, text, err = cli('build', str(bare), '--keys', str(self.pkg.keys), '--out', str(self.tmp / 'n'), '--skip-recompile')
+        self.assertEqual(rc, 5, text + err); self.assertIn('bare.nsp: no content meta', err); self.assertIn('--keys', err)
+
     def test_json_events(self):
         rc, text, _ = cli(*self.args(self.tmp / 'd', '--json'))
         events = [json.loads(l) for l in text.splitlines() if l.startswith('{')]

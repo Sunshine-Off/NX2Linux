@@ -43,7 +43,12 @@ One command turns a package into a build directory, `<cache>/build/<title ID>` (
 `ExeFS/`, `RomFS.img`, `modules/` (one ELF and manifest per NSO), `build.json` (the build manifest) and the AOT cache.
 The steps are check, extract, modules, manifest and recompile. A step whose inputs and outputs are unchanged is skipped
 on the next run, `--force` runs them all again, `--stop-after <step>` and `--skip-recompile` stop early, `--json` prints
-the progress events as JSON lines. The first recompile of a large game takes about 25 minutes and about 12 GB of cache.
+the progress events as JSON lines. The modules are also made again after an engine update that changes how they are
+converted. The first recompile of a large game takes about 25 minutes and about 12 GB of cache.
+
+The package's content metas give the title ID, not its file name. In a merged package (the game with its update or DLC)
+the game is built alone: give the same file with `--update` to apply the update in it. Of several games in one package
+the one with the lowest title ID is built, and the others are named.
 
 A missing prerequisite stops the build with exit status 3 and a message that names it and the fix: `keys`, `dotnet`,
 `engine`, `worker-python`, `remill` (`REMILL_BUILD`) and, with `--jit`, `dynarmic` (`DYNARMIC_DIR`). `doctor` lists the

@@ -200,7 +200,36 @@ def verify(args: argparse.Namespace) -> int:
 
 
 NX_EXTRACT = ROOT / 'engine' / 'dm' / 'tools' / 'nx_extract'
-TITLE_RE = re.compile(r'^title ([0-9a-f]{16})', re.MULTILINE)
+CONTENT_RE = re.compile(r'^content (\w+) ([0-9a-f]{16}) \d+$', re.MULTILINE)
+
+
+class PackageError(Exception):
+    """A package that gives no game to extract. `code` is nx_extract's exit status, or 5 when it read the package and there is no game in it"""
+    def __init__(self, message: str, code: int = 5):
+        super().__init__(message)
+        self.code = code
+
+
+def nx_extract_command(*args) -> list[str]:
+    # The project is set up to publish a native macOS executable: without this property a first run on Linux also downloads the native compiler, for a program that dotnet runs here
+    return ['dotnet', 'run', '-c', 'Release', '--project', str(NX_EXTRACT), '--property:PublishAot=false', '--', *map(str, args)]
+
+
+def application_ids(keys: Path, package: Path) -> list[str]:
+    """The title IDs of the games in a package, lowest first, from the content metas nx_extract lists. An update or a DLC beside the game (a merged package) is not one.
+    PackageError when there is none, with nx_extract's own reason when it gives one"""
+    done = run(nx_extract_command(keys, '--contents', package), capture=True)
+    output = (done.stdout or '') + (done.stderr or '')
+    if done.returncode != 0:
+        reasons = [line[len('[RED] '):] for line in output.splitlines() if line.startswith('[RED] ')] or output.strip().splitlines()[-1:]
+        raise PackageError('the package cannot be read: ' + ('. '.join(reasons) or f'nx_extract exited with {done.returncode}')
+                           + '. Check that --keys is the prod.keys of this console generation and that the file is a complete NSP or XCI', done.returncode)
+    contents = CONTENT_RE.findall(done.stdout)
+    games = sorted({title for kind, title in contents if kind == 'Application'})
+    if not games:
+        held = ', '.join(f'{kind} {title}' for kind, title in contents) or 'nothing'
+        raise PackageError(f'the package holds no game, only: {held}. Give the base game, an update goes with --update of `nx2linux build`')
+    return games
 
 
 def inside_repository(path: Path) -> bool:
@@ -231,18 +260,18 @@ def extract(args: argparse.Namespace) -> int:
     if inside_repository(out):
         print(f'extract: refusing to write game data inside the repository: {out}', file=sys.stderr)
         return 2
-    title = run(['dotnet', 'run', '-c', 'Release', '--project', str(NX_EXTRACT), '--', str(keys), '--title', str(nsp)],
-                capture=True)
-    found = TITLE_RE.search(title.stdout or '')
-    if title.returncode != 0 or not found:
-        print('extract: the package has no readable title ID', file=sys.stderr)
-        return title.returncode or 5
-    target = out / found.group(1)
+    try:
+        title, *others = application_ids(keys, nsp)
+    except PackageError as error:
+        print(f'extract: {error}', file=sys.stderr)
+        return error.code
+    if others:
+        print(f'extract: the package holds several games, {title} is extracted and not {", ".join(others)}', file=sys.stderr)
+    target = out / title
     target.mkdir(parents=True, exist_ok=True)
-    result = run(['dotnet', 'run', '-c', 'Release', '--project', str(NX_EXTRACT), '--', str(keys), str(nsp), '-',
-                  str(target), '--romfs-image'])
+    result = run(nx_extract_command(keys, nsp, '-', target, '--romfs-image', '--app', title))
     if result.returncode == 0:
-        print(f'extracted {found.group(1)} to {target}')
+        print(f'extracted {title} to {target}')
     return result.returncode
 
 
