@@ -184,6 +184,13 @@ class UpstreamNativeCAndDylibContractTests(unittest.TestCase):
         'dm/gfx/tools/forge.py': 'optional liblzo2.dylib loader for Forge archives',
         'dm/gfx/tools/lzham.py': 'on-demand clang++ shared library for LZHAM archives',
         'dm/gfx/tools/vk_gro.py': 'macOS-only xcrun clang++ helper',
+        'dm/tools/aot_cost.py': 'Linux x86_64 port, never run on Windows',
+        'dm/tools/aot_lift.py': 'Linux x86_64 port, never run on Windows',
+        'dm/tools/horizon_display.py': 'Linux x86_64 port, never run on Windows',
+        'dm/tools/horizon_gpu.py': 'Linux x86_64 port, never run on Windows',
+        'dm/tools/horizon_mix.py': 'Linux x86_64 port, never run on Windows',
+        'dm/tools/horizon_sync.py': 'Linux x86_64 port, never run on Windows',
+        'dm/tools/movie_codec.py': 'Linux x86_64 port, never run on Windows',
     }
 
     def test_no_unreviewed_native_c_compile_or_dylib_load_in_engine_tools(self) -> None:
