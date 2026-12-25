@@ -124,3 +124,7 @@
 0134-linux-host-count-what-the-mutex-and-key-calls-di.patch
 0135-linux-host-the-library-tests-skip-a-libnx2linux.patch
 0136-linux-host-record-the-decision-to-keep-the-pytho.patch
+0137-linux-host-build-the-shader-translator-without-t.patch
+0138-linux-tests-nx-extract-gives-the-title-id-with-c.patch
+0139-linux-tests-prove-again-that-no-registered-patch.patch
+0140-linux-tests-two-exact-exemptions-in-the-check-fo.patch

@@ -123,3 +123,7 @@ file	class	note
 0134-linux-host-count-what-the-mutex-and-key-calls-di.patch	linux	Counters in the report, nothing else changes
 0135-linux-host-the-library-tests-skip-a-libnx2linux.patch	linux	Test-only change
 0136-linux-host-record-the-decision-to-keep-the-pytho.patch	linux	Documentation of the Linux host, nothing in the build changes
+0137-linux-host-build-the-shader-translator-without-t.patch	linux	Builds the shader translator for Vulkan from a copy of its sources
+0138-linux-tests-nx-extract-gives-the-title-id-with-c.patch	linux	Tests and a fixture of the Linux chain only
+0139-linux-tests-prove-again-that-no-registered-patch.patch	linux	A test of the Linux conversion only
+0140-linux-tests-two-exact-exemptions-in-the-check-fo.patch	linux	A test of the Linux chain, which has no Apple counterpart
