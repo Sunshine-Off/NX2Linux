@@ -10,7 +10,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: the hot NVN calls recorded in C, off the Python bridge
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/aot_lift.py           |   6 ++
  dm/tools/horizon_nvn.py        |  45 ++++++++---
@@ -22,7 +21,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  create mode 100644 dm/tools/tests/test_nvn_rec.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 91f4a8d..9decbbe 100644
+index 91f4a8ded..9decbbea0 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -349,6 +349,12 @@ class Aot:
@@ -39,7 +38,7 @@ index 91f4a8d..9decbbe 100644
          buf = ctypes.create_string_buffer(size)
          assert self.lib.aot_peek(base, buf, size) == 0
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 67cb9ba..484414a 100644
+index 67cb9ba85..484414a59 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -4,7 +4,7 @@ What exists: devices and limits (Tegra X1 values), memory pools and buffers over
@@ -158,7 +157,7 @@ index 67cb9ba..484414a 100644
 +                except (AttributeError, OSError) as e: hz.log(f'[nvn] recording in C not available: {e}')
      r[0] = hz.nvn.lookup(hz.cstring(r[0]))
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index b5d1c6d..9496093 100644
+index b5d1c6d57..949609366 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -43,8 +43,8 @@ def main():
@@ -174,7 +173,7 @@ index b5d1c6d..9496093 100644
          print('stubbed overrides called:', sorted(hz.stub_calls)); print('where the guest threads are:\n' + hz.thread_report()); print(hz.ring_report(1)); print('threads that stopped:', hz.thread_faults, flush=True)
 diff --git a/dm/tools/nvn_rec.py b/dm/tools/nvn_rec.py
 new file mode 100644
-index 0000000..56ed68f
+index 000000000..56ed68f2e
 --- /dev/null
 +++ b/dm/tools/nvn_rec.py
 @@ -0,0 +1,141 @@
@@ -321,7 +320,7 @@ index 0000000..56ed68f
 +        return d
 diff --git a/dm/tools/tests/test_nvn_rec.py b/dm/tools/tests/test_nvn_rec.py
 new file mode 100644
-index 0000000..006f520
+index 000000000..006f520b6
 --- /dev/null
 +++ b/dm/tools/tests/test_nvn_rec.py
 @@ -0,0 +1,113 @@

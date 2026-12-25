@@ -1,5 +1,8 @@
 import SwiftUI
 import CoreText
+#if os(iOS)
+import UIKit
+#endif
 
 public enum ShellPalette {
     public static let background = Color(red: 0.055, green: 0.055, blue: 0.06)
@@ -10,10 +13,36 @@ public enum ShellPalette {
     public static let muted = Color(red: 0.57, green: 0.58, blue: 0.61)
     /// Hairlines between rows and around cards.
     static let hairline = Color.white.opacity(0.08)
+
+    @MainActor static func configureNativeAppearance() {
+        #if os(iOS)
+        _ = nativeAppearance
+        #endif
+    }
+
+    #if os(iOS)
+    @MainActor private static let nativeAppearance: Void = {
+        let segments = UISegmentedControl.appearance()
+        segments.selectedSegmentTintColor = UIColor(cream)
+        segments.setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
+    }()
+    #endif
+
 }
 
-enum ShellStrings {
-    static func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: .module) }
+public enum ShellStrings {
+    /// Visual QA renders one language's `.lproj` whatever the Mac's language is. Nil in the app.
+    nonisolated(unsafe) static var captureBundle: Bundle?
+    public static var bundle: Bundle { captureBundle ?? .module }
+    static func text(_ key: String.LocalizationValue) -> String { String(localized: key, bundle: bundle) }
+
+    /// A text of a game's `launcher.json` (section, label, note, option label) in the player's language. The file is English and
+    /// not ours to change, so the catalog is keyed by that English text. The key is used as it is (a `%` in a note is not a format).
+    /// A text with no entry, and an empty one, stays as it is: the player reads English, never a key. `bundle` is a language's
+    /// `.lproj` in tests.
+    public static func setting(_ text: String, bundle: Bundle = ShellStrings.bundle) -> String {
+        text.isEmpty ? text : bundle.localizedString(forKey: text, value: text, table: nil)
+    }
 }
 
 @MainActor public enum ShellFonts {
@@ -56,7 +85,7 @@ struct TypeRole {
     var tracking: CGFloat = 0
 }
 
-/// The type scale, derived from the Mac launcher's (frontend/Sources/NSPortBuilder): the same face from the same file,
+/// The type scale, derived from the Mac launcher's (frontend/Sources): the same face from the same file,
 /// the same weight for the same role, the same tracking for capitals, sizes adapted to iOS. Every role scales with
 /// Dynamic Type through its text style.
 ///
@@ -106,7 +135,7 @@ struct SectionHeading: View {
                 .foregroundStyle(ShellPalette.cream.opacity(0.72)).accessibilityAddTraits(.isHeader)
             if let trailing {
                 Spacer(minLength: 8)
-                Text(trailing).shellText(12, .medium, relativeTo: .caption).monospacedDigit().foregroundStyle(.white.opacity(0.4))
+                Text(trailing).shellText(12, .medium, relativeTo: .caption).monospacedDigit().foregroundStyle(.white.opacity(0.60))
             }
         }
     }
@@ -116,11 +145,13 @@ struct SectionHeading: View {
 struct ShellButtonStyle: ButtonStyle {
     /// Take all the width offered, as the buttons inside a settings card do.
     var fills = false
+    /// Red type for an action that removes something.
+    var destructive = false
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.shellType(ShellType.button).lineLimit(1)
             .padding(.horizontal, 14).frame(maxWidth: fills ? .infinity : nil, minHeight: 44)
-            .foregroundStyle(.white.opacity(0.92))
+            .foregroundStyle(destructive ? DeleteStyle.red : .white.opacity(0.92))
             .background(.white.opacity(configuration.isPressed ? 0.13 : 0.055), in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.10)))
             .opacity(enabled ? 1 : 0.4)
@@ -131,10 +162,15 @@ struct ShellButtonStyle: ButtonStyle {
 /// The one primary action of a screen: a cream capsule with black type, as the Mac hero's Play.
 struct PrimaryPillStyle: ButtonStyle {
     var expands = false
+    var allowsMultiline = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.shellType(ShellType.primaryButton)
-            .lineLimit(1).minimumScaleFactor(0.8)
-            .padding(.horizontal, 26).frame(minHeight: 50)
+            .lineLimit(allowsMultiline ? 2 : 1)
+            .minimumScaleFactor(allowsMultiline ? 0.75 : 0.8)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, allowsMultiline ? 18 : 26)
+            .padding(.vertical, allowsMultiline ? 8 : 0)
+            .frame(minHeight: 50)
             .frame(maxWidth: expands ? .infinity : nil)
             .foregroundStyle(.black)
             .background(ShellPalette.cream, in: Capsule())
@@ -189,9 +225,12 @@ private struct CreamSwitch: View {
     let isOn: Bool
     @State private var shown: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shellIgnoresPress) private var ignoresPress
     var body: some View {
         let on = shown ?? isOn
         Button {
+            // The system's echo of a controller button: no value goes out, so the knob must not move either.
+            if ignoresPress() { return }
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { shown = !on }
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
@@ -203,6 +242,8 @@ private struct CreamSwitch: View {
                     Capsule().fill(on ? ShellPalette.cream : .white.opacity(0.14))
                     Circle().fill(on ? ShellPalette.background : .white.opacity(0.85)).padding(3)
                 }.frame(width: 46, height: 28)
+                // A value from elsewhere (a controller's A) moves the knob as a tap does. A tap has moved it already.
+                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: on)
             }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .onChange(of: isOn) { _, _ in shown = nil }
@@ -233,7 +274,9 @@ struct ArtView: View {
             } else {
                 PlaceholderArt(title: game.title, seed: game.id, lettering: lettering && !backdrop)
             }
-        }.clipped()
+        }
+        .saturation(game.state == .playable ? 1 : 0)
+        .clipped()
     }
 }
 
@@ -271,12 +314,37 @@ struct PlaceholderArt: View {
         GeometryReader { geometry in
             let side = min(geometry.size.width, geometry.size.height)
             ZStack(alignment: .bottomLeading) {
-                LinearGradient(colors: [Color(hue: hue, saturation: 0.42, brightness: 0.36),
-                                        Color(hue: hue, saturation: 0.55, brightness: 0.13)],
-                               startPoint: .topTrailing, endPoint: .bottomLeading)
-                Circle().fill(Color(hue: hue, saturation: 0.30, brightness: 0.62).opacity(0.30))
-                    .frame(width: side * 1.1, height: side * 1.1)
-                    .position(x: geometry.size.width * 0.8, y: geometry.size.height * 0.22)
+                // Draw gradient and off-center decorative disc in a bounded Canvas so the disc's overflow
+                // never expands the enclosing button's UIKit/VoiceOver accessibilityFrame.
+                Canvas { context, size in
+                    let bounds = CGRect(origin: .zero, size: size)
+                    let gradient = Gradient(colors: [
+                        Color(hue: hue, saturation: 0.42, brightness: 0.36),
+                        Color(hue: hue, saturation: 0.55, brightness: 0.13)
+                    ])
+                    context.fill(
+                        Path(bounds),
+                        with: .linearGradient(
+                            gradient,
+                            startPoint: CGPoint(x: bounds.maxX, y: bounds.minY),
+                            endPoint: CGPoint(x: bounds.minX, y: bounds.maxY)
+                        )
+                    )
+                    let diameter = min(size.width, size.height) * 1.1
+                    let center = CGPoint(x: size.width * 0.8, y: size.height * 0.22)
+                    let discRect = CGRect(
+                        x: center.x - diameter * 0.5,
+                        y: center.y - diameter * 0.5,
+                        width: diameter,
+                        height: diameter
+                    )
+                    context.fill(
+                        Path(ellipseIn: discRect),
+                        with: .color(Color(hue: hue, saturation: 0.30, brightness: 0.62).opacity(0.30))
+                    )
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
                 if lettering {
                     Text(title).font(ShellFonts.fixed(max(9, side * 0.16), weight: .heavy)).tracking(-side * 0.004)
                         .foregroundStyle(ShellPalette.cream.opacity(0.92))
@@ -289,30 +357,90 @@ struct PlaceholderArt: View {
 }
 
 /// A 16:9 card with the hairline every picture gets, so dark art keeps its edge on the dark page. In the library it
-/// carries the game's state as a small dot in its top-left corner.
+/// carries the game's state as a small dot in its top-left corner, upgrading to a full warning chip on wide covers.
 struct CoverView: View {
     let game: GameTile
     var radius: CGFloat = 10
     var showsState = false
+
+    nonisolated static let compactStateDotThreshold: CGFloat = 220
+
+    nonisolated static func usesCompactStateDot(forWidth width: CGFloat) -> Bool {
+        width < compactStateDotThreshold
+    }
+
     var body: some View {
         ArtView(game: game)
             .aspectRatio(16 / 9, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(.white.opacity(0.10)))
             .overlay(alignment: .topLeading) {
-                if showsState {
-                    GeometryReader { geometry in
-                        let size = max(8, min(14, geometry.size.width * 0.034))
-                        StateDot(state: game.state, size: size).padding(size * 0.9)
+                GeometryReader { geometry in
+                    let size = max(8, min(14, geometry.size.width * 0.034))
+                    let compact = Self.usesCompactStateDot(forWidth: geometry.size.width)
+                    HStack(spacing: 6) {
+                        if showsState {
+                            if !compact, game.state.artworkWarning != nil {
+                                AlertStateChip(state: game.state, dotSize: size)
+                            } else {
+                                StateDot(state: game.state, size: size)
+                            }
+                        }
                     }
+                    .padding(size * 0.9)
                 }
             }
             .accessibilityHidden(true)
     }
 }
 
-/// The game's state as a dot: green ready, amber when it needs data or an update, grey when it is damaged. A dark
-/// ring behind it keeps it readable on light art.
+struct AlertStateChip: View {
+    let state: GameState
+    var dotSize: CGFloat = 7
+
+    var body: some View {
+        if let warning = state.artworkWarning {
+            HStack(spacing: 6) {
+                Circle().fill(state.color).frame(width: dotSize, height: dotSize).accessibilityHidden(true)
+                Text(warning).shellText(11, .semibold, relativeTo: .caption)
+                    .foregroundStyle(state.color).lineLimit(1)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.black, in: Capsule())
+            .overlay(Capsule().strokeBorder(state.color, lineWidth: 1))
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// "Switch 2" in the look of `AlertStateChip` (black capsule, one point ring, 11 semibold), in the secondary white, not a state colour.
+struct ConsoleBadge: View {
+    var body: some View {
+        Text(ShellStrings.text("Switch 2")).shellText(11, .semibold, relativeTo: .caption)
+            .foregroundStyle(.white.opacity(0.72)).lineLimit(1)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.black, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 1))
+    }
+}
+
+struct GameMetadataSubtitle: View {
+    let state: GameState
+    let recentlyPlayed: String
+
+    @ViewBuilder var body: some View {
+        if state == .playable {
+            if !recentlyPlayed.isEmpty {
+                Text(recentlyPlayed).shellType(ShellType.meta)
+                    .foregroundStyle(.white.opacity(0.62)).lineLimit(1)
+            }
+        } else {
+            AlertStateChip(state: state)
+        }
+    }
+}
+
+/// Green means ready; amber means the game needs attention. A dark ring keeps the dot readable on light art.
 struct StateDot: View {
     let state: GameState
     var size: CGFloat = 10
@@ -326,10 +454,25 @@ struct StateDot: View {
 }
 
 extension GameState {
+    var artworkWarning: String? {
+        switch self {
+        case .needsGameData: ShellStrings.text("Missing Data")
+        case .needsDataUpdate: ShellStrings.text("Update Data")
+        case .joiningGameData: ShellStrings.text("Joining Data")
+        case .needsAppUpdate: ShellStrings.text("Update Required")
+        case .broken: ShellStrings.text("Fix Game Files")
+        default: nil
+        }
+    }
+
+    private static func percentText(_ percent: Int) -> String { "\(percent)%" }
+
     var title: String {
         switch self {
         case .playable: ShellStrings.text("Ready to play")
         case .needsGameData: ShellStrings.text("Needs game data")
+        case .needsDataUpdate(let stale): stale ? ShellStrings.text("Data update needed") : ShellStrings.text("Needs updated data")
+        case .joiningGameData(let percent, _, _): ShellStrings.text("Joining game data (\(Self.percentText(percent)))")
         case .needsAppUpdate: ShellStrings.text("App update needed")
         case .broken(let reason, _, _): reason.isEmpty ? ShellStrings.text("Unavailable") : reason
         }
@@ -337,22 +480,26 @@ extension GameState {
     var color: Color {
         switch self {
         case .playable: ShellPalette.ready
-        case .needsGameData, .needsAppUpdate: ShellPalette.attention
-        case .broken: ShellPalette.muted
+        case .joiningGameData: ShellPalette.cream
+        case .needsGameData, .needsDataUpdate, .needsAppUpdate, .broken: ShellPalette.attention
         }
     }
     var explanation: String {
         switch self {
-        case .playable: ""
-        case .needsGameData: ShellStrings.text("Choose this game's data to get ready to play.")
-        case .needsAppUpdate: ShellStrings.text("Install a newer version of this app to play this game.")
-        case .broken(_, let detail, _): detail
+        case .playable, .needsDataUpdate: ""
+        case .needsGameData: ""
+        case .joiningGameData(_, let doneSize, let totalSize):
+            ShellStrings.text("Joining split data files on this device (\(doneSize) of \(totalSize)). Play unlocks automatically when finished.")
+        case .needsAppUpdate: ""
+        case .broken: ""
         }
     }
     var actionTitle: String {
         switch self {
         case .playable: ShellStrings.text("Play")
         case .needsGameData: ShellStrings.text("Choose game data…")
+        case .needsDataUpdate: ShellStrings.text("Update game data…")
+        case .joiningGameData(let percent, _, _): ShellStrings.text("Joining game data (\(Self.percentText(percent)))")
         case .needsAppUpdate: ShellStrings.text("How to update")
         case .broken: ShellStrings.text("How to fix")
         }
@@ -361,9 +508,15 @@ extension GameState {
         switch self {
         case .playable: "play.fill"
         case .needsGameData: "folder"
+        case .needsDataUpdate: "arrow.triangle.2.circlepath"
+        case .joiningGameData: "arrow.triangle.merge"
         case .needsAppUpdate: "arrow.up.circle"
         case .broken: "wrench.and.screwdriver"
         }
+    }
+    var isJoining: Bool {
+        if case .joiningGameData = self { return true }
+        return false
     }
 }
 
@@ -372,18 +525,21 @@ struct StatusLabel: View {
     let state: GameState
     var prominent = false
     var body: some View {
-        HStack(spacing: prominent ? 8 : 6) {
-            Circle().fill(state.color).frame(width: prominent ? 7 : 6, height: prominent ? 7 : 6)
-            Text(prominent ? state.title.uppercased() : state.title)
-                .shellType(prominent ? ShellType.eyebrow : ShellType.status)
-                .foregroundStyle(state.color)
-                .lineLimit(prominent ? 2 : 1)
-        }.accessibilityElement(children: .combine)
+        // Play and the artwork's state dot already communicate availability.
+        if state != .playable {
+            HStack(spacing: prominent ? 8 : 6) {
+                Circle().fill(state.color).frame(width: prominent ? 7 : 6, height: prominent ? 7 : 6)
+                Text(prominent ? state.title.uppercased() : state.title)
+                    .shellType(prominent ? ShellType.eyebrow : ShellType.status)
+                    .foregroundStyle(state.color)
+                    .lineLimit(prominent ? 2 : 1)
+            }.accessibilityElement(children: .combine)
+        }
     }
 }
 
 /// What a button does, for its glyph.
-enum GlyphRole { case activate, back, settings, controllers }
+enum GlyphRole { case activate, back, settings, controllers, shellSettings }
 
 /// A button as the Mac console draws it for the device used last: the letter in a rounded square for Xbox, Nintendo
 /// and unknown controllers, the shape for PlayStation (cross, circle, square, triangle), a key cap for a keyboard.
@@ -392,6 +548,11 @@ struct ButtonGlyph: View {
     @Environment(\.shellInputDevice) private var device
     var body: some View {
         Group {
+            if role == .shellSettings, case .controller(let family) = device {
+                // Options has no letter: Xbox's View, PlayStation's Create, Nintendo's Minus
+                Image(systemName: Self.optionsSymbol(family)).font(.system(size: 9, weight: .heavy)).frame(width: 20, height: 20)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.45), lineWidth: 1.2))
+            } else {
             switch device {
             case .controller(.playStation):
                 Image(systemName: playStationSymbol).font(.system(size: 9, weight: .heavy)).frame(width: 20, height: 20)
@@ -403,16 +564,25 @@ struct ButtonGlyph: View {
                 Text(letter).font(ShellFonts.fixed(11, weight: .bold)).frame(width: 20, height: 20)
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.45), lineWidth: 1.2))
             }
+            }
         }.accessibilityHidden(true)
     }
     private var letter: String {
-        switch role { case .activate: "A"; case .back: "B"; case .settings: "X"; case .controllers: "Y" }
+        switch role { case .activate: "A"; case .back: "B"; case .settings: "X"; case .controllers: "Y"; case .shellSettings: "" }
     }
     private var playStationSymbol: String {
-        switch role { case .activate: "xmark"; case .back: "circle"; case .settings: "square"; case .controllers: "triangle" }
+        switch role { case .activate: "xmark"; case .back: "circle"; case .settings: "square"; case .controllers: "triangle"; case .shellSettings: "" }
     }
     private var keyCap: String {
-        switch role { case .activate: "return"; case .back: "esc"; case .settings: "O"; case .controllers: "Y" }
+        switch role { case .activate: "return"; case .back: "esc"; case .settings: "O"; case .controllers: "Y"; case .shellSettings: "," }
+    }
+    /// The Options button's symbol by the controller's family.
+    static func optionsSymbol(_ family: ControllerFamily) -> String {
+        switch family {
+        case .playStation: "square.and.arrow.up"
+        case .nintendo: "minus"
+        case .xbox, .neutral: "rectangle.on.rectangle"
+        }
     }
 }
 
@@ -443,6 +613,8 @@ extension GameState {
         switch self {
         case .playable: ShellStrings.text("Play")
         case .needsGameData: ShellStrings.text("Choose")
+        case .needsDataUpdate: ShellStrings.text("Update")
+        case .joiningGameData: ShellStrings.text("Joining Data")
         case .needsAppUpdate: ShellStrings.text("How to update")
         case .broken: ShellStrings.text("How to fix")
         }
@@ -465,5 +637,19 @@ extension EnvironmentValues {
     var shellShowHelp: ((GameTile) -> Void)? {
         get { self[ShellHelpKey.self] }
         set { self[ShellHelpKey.self] = newValue }
+    }
+}
+
+/// Keep selected-game content motion consistent without replacing surrounding controls or layout.
+struct ShellSelectionTransition<Value: Hashable>: ViewModifier {
+    let value: Value
+    var duration: Double = 0.24
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content.id(value).transition(.blurReplace)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: duration), value: value)
     }
 }

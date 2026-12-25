@@ -15,7 +15,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: the draws of a recompiled game rendered on a Vulkan GPU (NVN state, Maxwell to SPIR-V, images)
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/aot_lift.py               |   6 +-
  dm/tools/aot_runtime.cpp           |   4 +-
@@ -35,7 +34,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  create mode 100644 dm/tools/tests/test_horizon_nvn.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index c285814..519e915 100644
+index c285814fe..519e91535 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -335,15 +335,15 @@ class Aot:
@@ -58,7 +57,7 @@ index c285814..519e915 100644
          return L.aot_register_import(addr, ctypes.cast(cb, ctypes.c_void_p).value if cb else None, None, name.encode())
  
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index ace4b8c..84ceb80 100644
+index ace4b8c2f..84ceb8077 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -234,14 +234,16 @@ Memory *import_call(State *st, uint64_t pc, Memory *m) {
@@ -81,7 +80,7 @@ index ace4b8c..84ceb80 100644
  
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
 new file mode 100644
-index 0000000..cd3fa9c
+index 000000000..cd3fa9c2b
 --- /dev/null
 +++ b/dm/tools/horizon_gpu.py
 @@ -0,0 +1,111 @@
@@ -197,7 +196,7 @@ index 0000000..cd3fa9c
 +        a = (C.c_uint64 * 6)(); self.lib.nx2gpu_stats(a)
 +        return dict(zip(('draws', 'flushes', 'skipped', 'images', 'shaders', 'pipelines'), a))
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index a52c635..a6d10b4 100644
+index a52c63544..a6d10b45f 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -1,12 +1,14 @@
@@ -627,7 +626,7 @@ index a52c635..a6d10b4 100644
      r[0] = hz.nvn.lookup(hz.cstring(r[0]))
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
 new file mode 100644
-index 0000000..97b68a0
+index 000000000..97b68a078
 --- /dev/null
 +++ b/dm/tools/nvn_gpu.py
 @@ -0,0 +1,323 @@
@@ -956,7 +955,7 @@ index 0000000..97b68a0
 +        write_png(os.path.join(directory, f'{backend.nvn.stats["presents"]:05d}_{ptr:x}.png'), im['w'], im['h'], px)
 diff --git a/dm/tools/nvn_spirv.py b/dm/tools/nvn_spirv.py
 new file mode 100644
-index 0000000..9d2e234
+index 000000000..9d2e23485
 --- /dev/null
 +++ b/dm/tools/nvn_spirv.py
 @@ -0,0 +1,117 @@
@@ -1079,7 +1078,7 @@ index 0000000..9d2e234
 +    return struct.pack(f'<{len(w)}I', *w)
 diff --git a/dm/tools/nvn_state.py b/dm/tools/nvn_state.py
 new file mode 100644
-index 0000000..6116328
+index 000000000..6116328d5
 --- /dev/null
 +++ b/dm/tools/nvn_state.py
 @@ -0,0 +1,84 @@
@@ -1169,7 +1168,7 @@ index 0000000..6116328
 +}
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
 new file mode 100644
-index 0000000..ebc2b12
+index 000000000..ebc2b12fe
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -0,0 +1,72 @@
@@ -1247,7 +1246,7 @@ index 0000000..ebc2b12
 +    unittest.main()
 diff --git a/dm/tools/tests/test_horizon_nvn.py b/dm/tools/tests/test_horizon_nvn.py
 new file mode 100644
-index 0000000..c9f1314
+index 000000000..c9f131466
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_nvn.py
 @@ -0,0 +1,114 @@

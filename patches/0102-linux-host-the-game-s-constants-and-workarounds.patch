@@ -3,6 +3,9 @@ From: shikosu <teovidal01@gmail.com>
 Date: Wed, 4 Nov 2026 18:46:42 +0100
 Subject: [PATCH] Linux host: the game's constants and workarounds come from
  its profile (dm/games), plus a coverage survey
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 horizon_game.py reads dm/games/<id>/game.tsv through game.py (program_id, modules, sys_resource) and an optional linux_profile.py; horizon_run.py has no title table any more; GetInfo reports the profile's program ID. survey.py counts how every function is handled (lifted, replaced by origin, JIT, not translated, with the reason).
 
@@ -11,7 +14,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux milestone C: no title is written in the runtime; the profile folder decides, and a survey says how each function of a game is handled
 Issue: none yet (NX2Linux, branch Téo/jalon-c-profils-survey)
-
 ---
  dm/games/0100E95004038000/linux_profile.py |  10 ++
  dm/games/README.md                         |   2 +
@@ -31,7 +33,7 @@ Issue: none yet (NX2Linux, branch Téo/jalon-c-profils-survey)
 
 diff --git a/dm/games/0100E95004038000/linux_profile.py b/dm/games/0100E95004038000/linux_profile.py
 new file mode 100644
-index 0000000..54bb4da
+index 000000000..54bb4da0a
 --- /dev/null
 +++ b/dm/games/0100E95004038000/linux_profile.py
 @@ -0,0 +1,10 @@
@@ -46,18 +48,18 @@ index 0000000..54bb4da
 +    def deco(fn): PROFILE[symbol] = (fn, why); return fn
 +    return deco
 diff --git a/dm/games/README.md b/dm/games/README.md
-index 5d6d841..5e7295a 100644
+index d691cf3c5..ad5e86765 100644
 --- a/dm/games/README.md
 +++ b/dm/games/README.md
-@@ -15,6 +15,7 @@ Each game the port knows has a folder `dm/games/<id>/`, named after the base gam
- - **`geo_mesh.tsv`** (optional): vertex / geometry shader pairs drawn with a passthrough geometry shader; `dmsh_build.py` builds a mesh library for each (`dmsh_mesh.py`), and the host draws such a pair's triangle lists as mesh draws ([Passthrough geometry shaders drawn by the vertex shader](../../docs/reference/shaders.md#passthrough-geometry-shaders-drawn-by-the-vertex-shader)). A pair not listed takes the compute path.
+@@ -13,6 +13,7 @@ Each game the port knows has a folder `dm/games/<id>/`, named after the base gam
+ - **`geo_mesh.tsv`** (optional): vertex / geometry shader pairs drawn with a passthrough geometry shader, by hand, for pairs that neither `geo_pairs.tsv` (the split's shader variations) nor the prewarm list's `G` rows name: a game whose stages are separate programs (NieR:Automata); `dmsh_build.py` builds a mesh library for each pair of both (`dmsh_mesh.py`), and the host draws such a pair's triangle lists as mesh draws ([Passthrough geometry shaders drawn by the vertex shader](../../docs/reference/shaders.md#passthrough-geometry-shaders-drawn-by-the-vertex-shader)). A pair in neither takes the compute path, and the pipeline record names it as a `G` row.
  - **`README.md`**: the game's notes: what its profile needs and why, what was found on it, how to reach a scene on the Mac, what is still open. Listed in [Games](#games).
- - **`patches.py`** (optional): the rewriter's patches of the game's own builds (`main`), keyed by NSO build ID: `CUTS` (byte cuts, each original asserted), `OBS` (observation gates) and `FRAME_STEP` (frame-step stubs). `dm/tools/patch_nso.py` loads every profile's file and applies those of a module's build, wherever it comes from; a build claimed twice stops the rewrite. A provisional profile (in `DM_GAMES_DIR`) may have one too, which the rewriter and the NSP script's rewrite step take as well. Cuts of Nintendo's `sdk` modules, which several games ship, are in `dm/tools/sdk_patches.py`. Opt-in `MATCH_CUTS` can locate verified cuts in unregistered builds of the selected game by function fingerprints (a patch of several functions applies whole or not at all); see [Function-matched cuts](../../docs/reference/rewriter.md#function-matched-cuts-for-unregistered-builds) for enrollment, profile precedence and limits. A game without patches has no file, and a derived profile uses its repository profile's rules. `dm/tools/tests/test_patches.py` checks that a file names only its own profile's builds. `BINDING` (not read by the rewriter, required by `test_patches.py`) states each patch's binding now, the loosest it could have, its purpose and why ([Binding](../../docs/agents/game-patches.md#binding)); a bring-up that cannot yet judge a build-bound patch's goal says `'goal': 'unreviewed'` rather than guess; after changing a patch file, a build-keyed host table or a profile key, run `dm/tools/docs_patches.py` to update the [patch index](../../docs/agents/game-patches.md).
+ - **`patches.py`** (optional): the rewriter's patches of the game's own builds (`main`), keyed by NSO build ID: `CUTS` (byte cuts, each original asserted), `OBS` (observation gates), `FRAME_STEP` (frame-step stubs) and `STUBS` (code a fix needs in the patch area, with no frame step state page: Ori and the Will of the Wisps' lock around Unity's constant-buffer table). `dm/tools/patch_nso.py` loads every profile's file and applies those of a module's build, wherever it comes from; a build claimed twice stops the rewrite. A provisional profile (in `DM_GAMES_DIR`) may have one too, which the rewriter and the NSP script's rewrite step take as well. Cuts of Nintendo's `sdk` modules, which several games ship, are in `dm/tools/sdk_patches.py`. Opt-in `MATCH_CUTS` can locate verified cuts in unregistered builds of the selected game by function fingerprints (a patch of several functions applies whole or not at all); see [Function-matched cuts](../../docs/reference/rewriter.md#function-matched-cuts-for-unregistered-builds) for enrollment, profile precedence and limits. A game without patches has no file, and a derived profile uses its repository profile's rules. `dm/tools/tests/test_patches.py` checks that a file names only its own profile's builds. `BINDING` (not read by the rewriter, required by `test_patches.py`) states each patch's binding now, the loosest it could have, its purpose and why ([Binding](../../docs/agents/game-patches.md#binding)); a bring-up that cannot yet judge a build-bound patch's goal says `'goal': 'unreviewed'` rather than guess; after changing a patch file, a build-keyed host table or a profile key, run `dm/tools/docs_patches.py` to update the [patch index](../../docs/agents/game-patches.md).
 +- **`linux_profile.py`** (optional): the game's workarounds for the Linux host (NX2Linux): `PROFILE = {exported symbol: (fn(hz, regs), why)}`, each one replacing a function of the game and saying what the host lacks. `dm/tools/horizon_game.py` loads it when the title runs.
  
- The chain version is not in the profile: one version serves every game (`dm/gfx/nvn/dmsh_chain.h`, written by `dmsh_chain.py --header`). Two more tables live in the profile folder but are not committed (git ignores them). A full `dmsh_build.py` run makes both from its Mac outputs, so each checkout makes its own, and stamps its libraries with the digest of the profile's inputs (`b-<V>/inputs.tsv`, `dmsh_chain.py --inputs`). The host takes a table only when its header names its library's chain version and that digest.
+ The chain version is not in the profile: one version serves every game (`dm/gfx/nvn/dmsh_chain.h`, written by `dmsh_chain.py --header`). Generated per-build shader tables are not committed in `dm/games/<id>/`: the NSP script materializes a working profile in `<id>_build/profile/<id>/` and populates the `shader_split.py` outputs (`shader_map.tsv`, `shader_facts.tsv`, `shader_pairs.tsv`, `pso_pairs.tsv`, `geo_pairs.tsv`) from the player's own game files; `shader_map.tsv.conflicts.tsv` and `bf_want.tsv` are optional and omitted when empty. A full `dmsh_build.py` run also writes two tables from its Mac outputs (git ignores them), and stamps its libraries with the digest of the profile's inputs (`b-<V>/inputs.tsv`, `dmsh_chain.py --inputs`). The host takes a table only when its header names its library's chain version and that digest.
  - **`c1_full.tsv`**: written by `c1_guard.py`. Without it every shader's c1 gets its own 64 KiB.
-@@ -26,6 +27,7 @@ Everything game-specific belongs here. Code reads the profile; it does not hard-
+@@ -24,6 +25,7 @@ Everything game-specific belongs here. Code reads the profile; it does not hard-
  |---|---|---|
  | Shader tools (`shader_split.py`, `dmsh_chain.py`, `dmsh_build.py`, `dmsh_facts.py`) | `DM_GAME=<id>` | tables, `shader_*` keys |
  | Host (`make -C dm/host`, `dm/gfx/tests`) | `GAME=<id>` | `gen/<id>/game_profile.h`, generated from `game.tsv` by `game.py header` |
@@ -67,7 +69,7 @@ index 5d6d841..5e7295a 100644
  
 diff --git a/dm/tools/horizon_game.py b/dm/tools/horizon_game.py
 new file mode 100644
-index 0000000..e45f9a1
+index 000000000..e45f9a175
 --- /dev/null
 +++ b/dm/tools/horizon_game.py
 @@ -0,0 +1,67 @@
@@ -139,7 +141,7 @@ index 0000000..e45f9a1
 +        finally: sys.path.pop(0)
 +        return dict(mod.PROFILE)
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index c287dff..4a0ab9b 100644
+index c287dffea..4a0ab9b27 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -113,7 +113,9 @@ class Horizon:
@@ -166,7 +168,7 @@ index c287dff..4a0ab9b 100644
          if v is None:
              self.log(f'unhandled GetInfo type {kind} handle {handle:#x} sub {sub}'); r[0] = R_INVALID_ENUM; return
 diff --git a/dm/tools/horizon_overrides.py b/dm/tools/horizon_overrides.py
-index 5fd8a23..3f90bac 100644
+index 5fd8a23bb..3f90baccb 100644
 --- a/dm/tools/horizon_overrides.py
 +++ b/dm/tools/horizon_overrides.py
 @@ -3,6 +3,7 @@ that function is not lifted and its calls run `fn(hz, regs)`, which reads x0.. a
@@ -192,7 +194,7 @@ index 5fd8a23..3f90bac 100644
      return {sym: (lambda r, f=fn: f(horizon, r)) for sym, (fn, _) in TABLE.items() if sym in exported}
 diff --git a/dm/tools/horizon_profile_xc2.py b/dm/tools/horizon_profile_xc2.py
 deleted file mode 100644
-index cd31a89..0000000
+index cd31a8904..000000000
 --- a/dm/tools/horizon_profile_xc2.py
 +++ /dev/null
 @@ -1,11 +0,0 @@
@@ -208,7 +210,7 @@ index cd31a89..0000000
 -    def deco(fn): PROFILE[symbol] = (fn, why); return fn
 -    return deco
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index c39729d..7c45beb 100644
+index c39729db4..7c45bebfb 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -1,6 +1,7 @@
@@ -260,7 +262,7 @@ index c39729d..7c45beb 100644
      print(f'built in {time.time() - t:.0f} s ({hz.aot.cache_hits} cached, {hz.aot.cache_misses} built, {len(hz.aot.unlifted)} not translated)', flush=True)
 diff --git a/dm/tools/survey.py b/dm/tools/survey.py
 new file mode 100644
-index 0000000..3e340bf
+index 000000000..3e340bfee
 --- /dev/null
 +++ b/dm/tools/survey.py
 @@ -0,0 +1,112 @@
@@ -378,7 +380,7 @@ index 0000000..3e340bf
 +if __name__ == '__main__': sys.exit(main())
 diff --git a/dm/tools/tests/test_horizon_game.py b/dm/tools/tests/test_horizon_game.py
 new file mode 100644
-index 0000000..5d14653
+index 000000000..5d1465370
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_game.py
 @@ -0,0 +1,99 @@

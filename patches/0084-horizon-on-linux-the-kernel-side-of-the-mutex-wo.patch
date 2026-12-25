@@ -15,7 +15,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: a lost update on a guest mutex word stalled every thread of Xenoblade Chronicles 2
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/aot_lift.py               |  1 +
  dm/tools/aot_runtime.cpp           | 10 ++++++++++
@@ -24,7 +23,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  4 files changed, 32 insertions(+), 7 deletions(-)
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 519e915..317636d 100644
+index 519e91535..317636dc9 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -287,6 +287,7 @@ class Aot:
@@ -36,7 +35,7 @@ index 519e915..317636d 100644
          L.aot_run.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_uint64]
          self.regions = []
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 84ceb80..f929be7 100644
+index 84ceb8077..f929be700 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -288,6 +288,16 @@ void aot_unmap_all() {
@@ -57,7 +56,7 @@ index 84ceb80..f929be7 100644
      if (i != S_READS && i != S_WRITES) return g_stats[i];
      std::lock_guard<std::mutex> g(g_counts_mu); uint64_t n = 0;
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index 8d076d9..431704f 100644
+index 8d076d9ad..431704f67 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -170,6 +170,9 @@ class Horizon:
@@ -108,7 +107,7 @@ index 8d076d9..431704f 100644
              self.mutex_waiters.setdefault(addr, []).append(me)
              while not me.granted: self.cv.wait()
 diff --git a/dm/tools/tests/test_horizon_hle.py b/dm/tools/tests/test_horizon_hle.py
-index 99acf72..7ecf675 100644
+index 99acf726a..7ecf67536 100644
 --- a/dm/tools/tests/test_horizon_hle.py
 +++ b/dm/tools/tests/test_horizon_hle.py
 @@ -10,6 +10,10 @@ import horizon_hle as hh

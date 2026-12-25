@@ -24,7 +24,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_aot_stub.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index f05b067..a85598b 100644
+index f05b06760..a85598b25 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -6,12 +6,12 @@ and a generated table of the functions' addresses, into one shared library that
@@ -124,7 +124,7 @@ index f05b067..a85598b 100644
          L = self.lib
          L.aot_map.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 53e4a6f..57ebf80 100644
+index 53e4a6f88..57ebf800b 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -116,6 +116,13 @@ Memory *__remill_jump(State &st, uint64_t pc, Memory *m) {   // br: a tail call,
@@ -142,7 +142,7 @@ index 53e4a6f..57ebf80 100644
  struct Guest { uint64_t x[31]; uint64_t sp; uint64_t nzcv; };   // nzcv: N Z C V as bits 3..0
  
 diff --git a/dm/tools/aot_runtime.h b/dm/tools/aot_runtime.h
-index 3c769a4..26e7036 100644
+index 3c769a43a..26e703643 100644
 --- a/dm/tools/aot_runtime.h
 +++ b/dm/tools/aot_runtime.h
 @@ -6,7 +6,7 @@
@@ -156,7 +156,7 @@ index 3c769a4..26e7036 100644
  AotFn aot_find(uint64_t pc);                                  // the AOT function whose entry is pc, or null
 diff --git a/dm/tools/tests/test_aot_stub.py b/dm/tools/tests/test_aot_stub.py
 new file mode 100644
-index 0000000..a505ec2
+index 000000000..a505ec2c9
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_stub.py
 @@ -0,0 +1,104 @@

@@ -15,7 +15,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: present a frame from the GPU to the window without reading it back to the CPU
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_gpu.py            | 38 ++++++++++++++++++++++++++++++
  dm/tools/horizon_nvn.py            | 26 ++++++++++++--------
@@ -24,7 +23,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  4 files changed, 68 insertions(+), 11 deletions(-)
 
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index be934ad..353e6e1 100644
+index be934ad5e..353e6e12d 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
 @@ -5,6 +5,7 @@ import os
@@ -87,7 +86,7 @@ index be934ad..353e6e1 100644
 +    def events(self): return self.gpu_lib.window_events()
 +    def close(self): pass
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 4d139cf..88f4d4a 100644
+index 4d139cfac..88f4d4aca 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -270,26 +270,32 @@ class Nvn:
@@ -134,7 +133,7 @@ index 4d139cf..88f4d4a 100644
                      self.input.event(ev)
                      if ev[0] == 'quit': self.hz.log('window closed'); os._exit(0)
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index eac3f08..b5d1c6d 100644
+index eac3f0802..b5d1c6d57 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -35,7 +35,9 @@ def main():
@@ -149,7 +148,7 @@ index eac3f08..b5d1c6d 100644
      import threading
      def report():
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index c3eeb2a..cc98866 100644
+index c3eeb2ab2..cc98866c0 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -218,6 +218,17 @@ class Gpu(unittest.TestCase):

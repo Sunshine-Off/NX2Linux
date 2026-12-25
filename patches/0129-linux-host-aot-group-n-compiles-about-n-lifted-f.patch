@@ -20,7 +20,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: Option B of the recompilation cost: one object for about N functions, opt-in with AOT_GROUP
 Issue: Sunshine-Off/NX2Linux#18
-
 ---
  dm/tools/aot_cost.py                  |   5 +-
  dm/tools/aot_lift.py                  | 143 +++++++++++++++---
@@ -33,7 +32,7 @@ Issue: Sunshine-Off/NX2Linux#18
  create mode 100644 dm/tools/tests/test_aot_group.py
 
 diff --git a/dm/tools/aot_cost.py b/dm/tools/aot_cost.py
-index 03c19761..282fc998 100644
+index 03c197612..282fc998b 100644
 --- a/dm/tools/aot_cost.py
 +++ b/dm/tools/aot_cost.py
 @@ -212,7 +212,7 @@ def cache_stats(a):
@@ -56,7 +55,7 @@ index 03c19761..282fc998 100644
      s = res['sample']
      tot = sum(s['sections'].values()) or 1
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 74da7f94..edf5d361 100644
+index 74da7f94a..edf5d3611 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -215,6 +215,35 @@ def needs_symbols(path, symbols):
@@ -260,7 +259,7 @@ index 74da7f94..edf5d361 100644
                      self.unlifted[a] = f'function {a:#x}: its code needs ' + ', '.join(miss) + ', which the runtime does not define'
                      del lls[a]; objs.pop(a, None)
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 16f86fd6..4e20a20c 100644
+index 16f86fd6c..4e20a20c3 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -7,6 +7,7 @@ import argparse, os, sys, time
@@ -292,7 +291,7 @@ index 16f86fd6..4e20a20c 100644
                                                            extra=run_extra() if runtime is not None else None))
          print(f'[report] {a.report_json}', flush=True)
 diff --git a/dm/tools/tests/test_aot_cache.py b/dm/tools/tests/test_aot_cache.py
-index 2475c138..e4414652 100644
+index 2475c1386..e4414652d 100644
 --- a/dm/tools/tests/test_aot_cache.py
 +++ b/dm/tools/tests/test_aot_cache.py
 @@ -4,7 +4,7 @@
@@ -315,7 +314,7 @@ index 2475c138..e4414652 100644
          self.cache = str(Path(self.dir.name) / 'cache')
  
 diff --git a/dm/tools/tests/test_aot_cost.py b/dm/tools/tests/test_aot_cost.py
-index 92b6ea31..75433197 100644
+index 92b6ea311..754331972 100644
 --- a/dm/tools/tests/test_aot_cost.py
 +++ b/dm/tools/tests/test_aot_cost.py
 @@ -125,6 +125,18 @@ class CacheStats(unittest.TestCase):
@@ -339,7 +338,7 @@ index 92b6ea31..75433197 100644
          with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit) as cm: ac.cache_stats(argparse.Namespace(cache=d, sample=1, seed=1, no_compress=False))
 diff --git a/dm/tools/tests/test_aot_group.py b/dm/tools/tests/test_aot_group.py
 new file mode 100644
-index 00000000..577d0393
+index 000000000..577d0393c
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_group.py
 @@ -0,0 +1,199 @@
@@ -543,7 +542,7 @@ index 00000000..577d0393
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/dm/tools/tests/test_aot_lift_batch.py b/dm/tools/tests/test_aot_lift_batch.py
-index 98e94cab..d15c17f2 100644
+index 98e94cabc..d15c17f2a 100644
 --- a/dm/tools/tests/test_aot_lift_batch.py
 +++ b/dm/tools/tests/test_aot_lift_batch.py
 @@ -66,10 +66,14 @@ class Batch(unittest.TestCase):

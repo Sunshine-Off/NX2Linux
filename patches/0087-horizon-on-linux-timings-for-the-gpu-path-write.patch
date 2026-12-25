@@ -14,14 +14,13 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: timings and a profile switch for the Vulkan draw path
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_nvn.py | 11 ++++++++++-
  dm/tools/nvn_gpu.py     | 12 ++++++++----
  2 files changed, 18 insertions(+), 5 deletions(-)
 
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 88f4d4a..67cb9ba 100644
+index 88f4d4aca..67cb9ba85 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -43,6 +43,10 @@ class Nvn:
@@ -61,7 +60,7 @@ index 88f4d4a..67cb9ba 100644
          t = self.o.get(w['textures'][index % len(w['textures'])])
          if not t or not t.get('w'): return
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index 5d83532..042731a 100644
+index 5d8353269..042731a9a 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -3,7 +3,7 @@ textures are read from the game's memory (block-linear, deswizzled by the GPU li

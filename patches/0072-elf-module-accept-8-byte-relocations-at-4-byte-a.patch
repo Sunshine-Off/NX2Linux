@@ -11,14 +11,13 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: AArch64 -> x86_64 recompilation (NX2Linux S7): packed structures put pointers at 4-aligned offsets, found on Xenoblade 2; tests use a synthetic module, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7-first-game)
-
 ---
  dm/tools/elf_module.py            |  2 +-
  dm/tools/tests/test_elf_module.py | 28 ++++++++++++++++++++++++++++
  2 files changed, 29 insertions(+), 1 deletion(-)
 
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index d5a78b0..c7d20dc 100644
+index d5a78b0fa..c7d20dc63 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -245,7 +245,7 @@ class ModuleSet:
@@ -31,7 +30,7 @@ index d5a78b0..c7d20dc 100644
              elif t in (R_ABS64, R_GLOB_DAT, R_JUMP_SLOT):
                  if si >= len(mod.symbols): raise ModuleError(f'{mod.name}: relocation at {off:#x} names symbol {si}, past the table')
 diff --git a/dm/tools/tests/test_elf_module.py b/dm/tools/tests/test_elf_module.py
-index 89bba4a..65c62d0 100644
+index 89bba4a15..65c62d08d 100644
 --- a/dm/tools/tests/test_elf_module.py
 +++ b/dm/tools/tests/test_elf_module.py
 @@ -220,6 +220,34 @@ class Errors(unittest.TestCase):

@@ -16,7 +16,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: A run of a recompiled game writes its AOT and JIT figures to a file, so that two runs can be compared
 Issue: Sunshine-Off/NX2Linux#14
-
 ---
  dm/tools/aot_report.py            |  96 +++++++++++++++++++++
  dm/tools/horizon_run.py           |  24 +++++-
@@ -27,7 +26,7 @@ Issue: Sunshine-Off/NX2Linux#14
 
 diff --git a/dm/tools/aot_report.py b/dm/tools/aot_report.py
 new file mode 100644
-index 00000000..fa87b7e6
+index 000000000..fa87b7e68
 --- /dev/null
 +++ b/dm/tools/aot_report.py
 @@ -0,0 +1,96 @@
@@ -128,7 +127,7 @@ index 00000000..fa87b7e6
 +
 +if __name__ == '__main__': sys.exit(main())
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index dc2767b9..9aab1cec 100644
+index dc2767b92..9aab1cece 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -1,6 +1,6 @@
@@ -192,7 +191,7 @@ index dc2767b9..9aab1cec 100644
      print('result', {k: (hex(v) if isinstance(v, int) else v) for k, v in r.items() if k in ('fault', 'x0', 'step')})
 diff --git a/dm/tools/tests/test_aot_report.py b/dm/tools/tests/test_aot_report.py
 new file mode 100644
-index 00000000..73949137
+index 000000000..73949137c
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_report.py
 @@ -0,0 +1,133 @@

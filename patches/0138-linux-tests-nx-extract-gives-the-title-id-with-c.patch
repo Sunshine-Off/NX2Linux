@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shikosu <teovidal01@gmail.com>
+Date: Fri, 25 Dec 2026 14:17:39 +0100
+Subject: [PATCH] Linux tests: nx_extract gives the title ID with --contents,
+ --title is gone
+
+The engine replaced `nx_extract --title` with `--contents`, which lists
+every content meta of one or more packages (type, title ID, version). The
+Linux CLI reads the title ID from there now, so the tests follow: the lines
+for an NSP and an XCI, a merged package with a game, its update and a DLC,
+a package with no content meta (exit code 5, the others still listed), and
+--app, which the CLI passes to extract the game it named. The fixture can
+write a package with several content metas for this.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+Upstream-Status: fork-only
+Reason: nx_extract --title no longer exists, the Linux CLI and its tests use --contents
+Issue: Sunshine-Off/NX2Linux#67
+---
+ dm/tools/tests/nsp_fixture.py     | 26 ++++++++++++++++----------
+ dm/tools/tests/test_nx_extract.py | 24 +++++++++++++++++++-----
+ 2 files changed, 35 insertions(+), 15 deletions(-)
+
+diff --git a/dm/tools/tests/nsp_fixture.py b/dm/tools/tests/nsp_fixture.py
+index 3fe5f41e..8f83a705 100644
+--- a/dm/tools/tests/nsp_fixture.py
++++ b/dm/tools/tests/nsp_fixture.py
+@@ -166,10 +166,14 @@ def romfs(files):
+     return body + data
+ 
+ 
+-def cnmt(title_id, contents):
+-    """A packaged Application content meta: contents is [(content id bytes(16), nca bytes, type)] with type 1 Program, 3 Control"""
+-    head = struct.pack('<QIBBHHHB3xI4x', title_id, 0, 0x80, 0, 16, len(contents), 0, 0, 0)
+-    ext = struct.pack('<QII', title_id | 0x800, 0, 0)
++META_TYPES = {'Application': 0x80, 'Patch': 0x81, 'AddOnContent': 0x82}   # a content meta's type byte, by the name nx_extract --contents prints
++
++
++def cnmt(title_id, contents, kind='Application', version=0):
++    """A packaged content meta: contents is [(content id bytes(16), nca bytes, type)] with type 1 Program, 3 Control"""
++    ext = {'Application': struct.pack('<QII', title_id | 0x800, 0, 0), 'Patch': struct.pack('<QII8x', title_id & ~0x800, 0, 0),
++           'AddOnContent': struct.pack('<QII', (title_id & ~0xfff) - 0x1000, 0, 0)}[kind]   # the update's title ID for a game, the game's for an update or a DLC
++    head = struct.pack('<QIBBHHHB3xI4x', title_id, version, META_TYPES[kind], 0, len(ext), len(contents), 0, 0, 0)
+     ents = b''
+     for cid, nca, typ in contents:
+         ents += hashlib.sha256(nca).digest() + cid + len(nca).to_bytes(6, 'little') + bytes([typ, 0])
+@@ -240,8 +244,9 @@ class Package:
+         self.nacp_name, self.display_version, self.icon = GAME_NAME, DISPLAY_VERSION, None
+ 
+ 
+-def make(out_dir, kind='nsp', seed=7, npdm_flags=0x3f):
+-    """Write <out_dir>/fixture.<kind> (nsp or xci) and <out_dir>/prod.keys; returns a Package"""
++def make(out_dir, kind='nsp', seed=7, npdm_flags=0x3f, metas=(('Application', TITLE_ID, 0),)):
++    """Write <out_dir>/fixture.<kind> (nsp or xci) and <out_dir>/prod.keys; returns a Package. metas: the content metas it holds, (type, title ID, version) in this order. The game's own lists the Program and
++    Control NCAs; any other lists no content: enough for what reads the metas (a merged package, an update or a DLC given in place of the game)"""
+     rng = random.Random(seed)
+     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
+     keys = {'header_key': rng.randbytes(32), 'key_area_key_application_00': rng.randbytes(16)}
+@@ -257,10 +262,11 @@ def make(out_dir, kind='nsp', seed=7, npdm_flags=0x3f):
+     program = nca(keys, 0, TITLE_ID, [('pfs0', pfs0(sorted(pkg.exefs.items()))), ('romfs', romfs(pkg.romfs))])
+     control = nca(keys, 2, TITLE_ID, [('romfs', romfs({'control.nacp': bytes(nacp), 'icon_AmericanEnglish.dat': pkg.icon}))])
+     pid, cid = hashlib.sha256(program).digest()[:16], hashlib.sha256(control).digest()[:16]
+-    meta_name = f'Application_{TITLE_ID:016x}.cnmt'
+-    meta = nca(keys, 1, TITLE_ID, [('pfs0', pfs0([(meta_name, cnmt(TITLE_ID, [(pid, program, 1), (cid, control, 3)]))]))])
+-    mid = hashlib.sha256(meta).digest()[:16]
+-    files = [(f'{pid.hex()}.nca', program), (f'{cid.hex()}.nca', control), (f'{mid.hex()}.cnmt.nca', meta)]
++    files = [(f'{pid.hex()}.nca', program), (f'{cid.hex()}.nca', control)]
++    for what, tid, version in metas:
++        own = [(pid, program, 1), (cid, control, 3)] if (what, tid) == ('Application', TITLE_ID) else []
++        meta = nca(keys, 1, tid, [('pfs0', pfs0([(f'{what}_{tid:016x}.cnmt', cnmt(tid, own, what, version))]))])
++        files.append((f'{hashlib.sha256(meta).digest()[:16].hex()}.cnmt.nca', meta))
+     if kind == 'nsp': blob = pfs0(files)
+     elif kind == 'xci':
+         secure = hfs0(files, {n: 0x200 for n, _ in files}); root_files = [('secure', secure)]
+diff --git a/dm/tools/tests/test_nx_extract.py b/dm/tools/tests/test_nx_extract.py
+index ac4f4f23..841ffc80 100644
+--- a/dm/tools/tests/test_nx_extract.py
++++ b/dm/tools/tests/test_nx_extract.py
+@@ -49,11 +49,25 @@ class Extraction(unittest.TestCase):
+ 
+     def out(self, name): return self.tmp / name
+ 
+-    def test_title_id(self):
++    def test_contents_name_the_title_id(self):   # what linux/cli takes the title ID from
+         for kind, pkg in self.pkg.items():
+             with self.subTest(kind):
+-                r = nx(pkg.keys, '--title', pkg.path, check=True)
+-                self.assertEqual(r.stdout.strip(), f'title {fx.TITLE_ID:016x}')
++                r = nx(pkg.keys, '--contents', pkg.path, check=True)
++                self.assertEqual(r.stdout.splitlines(), [f'package 0 fixture.{kind}', f'content Application {fx.TITLE_ID:016x} 0'])
++
++    def test_contents_of_a_merged_package_list_the_game_its_update_and_a_dlc(self):
++        metas = (('AddOnContent', fx.TITLE_ID + 0x1001, 0), ('Patch', fx.TITLE_ID | 0x800, 0x20000), ('Application', fx.TITLE_ID, 0))
++        pkg = fx.make(self.tmp / 'merged', metas=metas)
++        r = nx(pkg.keys, '--contents', pkg.path, check=True)
++        self.assertEqual(r.stdout.splitlines()[1:], [f'content {what} {tid:016x} {version}' for what, tid, version in metas])
++
++    def test_the_named_application_is_extracted_and_another_one_is_refused(self):
++        pkg = self.pkg['nsp']
++        nx(pkg.keys, pkg.path, '-', self.out('app'), '--romfs-image', '--app', f'{fx.TITLE_ID:016x}', check=True)
++        self.assertEqual((self.out('app') / 'ExeFS/main').read_bytes(), pkg.exefs['main'])
++        other = nx(pkg.keys, pkg.path, '-', self.out('other-app'), '--romfs-image', '--app', f'{fx.TITLE_ID + 0x2000:016x}')
++        self.assertNotEqual(other.returncode, 0)
++        self.assertFalse((self.out('other-app') / 'ExeFS').exists())
+ 
+     def test_folder_extraction_gives_the_files_back(self):
+         for kind, pkg in self.pkg.items():
+@@ -122,9 +136,9 @@ class Extraction(unittest.TestCase):
+ 
+     def test_a_package_with_no_meta_nca_has_no_title(self):
+         pkg = self.pkg['nsp']; bare = self.out('bare.nsp'); bare.write_bytes(fx.pfs0([('notes.txt', b'not an NCA' * 40)]))
+-        r = nx(pkg.keys, '--title', bare)
++        r = nx(pkg.keys, '--contents', bare, pkg.path)
+         self.assertEqual(r.returncode, 5)
+-        self.assertIn('[RED] no meta NCA in bare.nsp', r.stdout)
++        self.assertEqual(r.stdout.splitlines(), ['package 0 bare.nsp', '[RED] bare.nsp: no content meta', 'package 1 fixture.nsp', f'content Application {fx.TITLE_ID:016x} 0'])   # the other package is still listed
+ 
+     def test_a_damaged_byte_fails_the_hash_check_unless_allowed(self):
+         pkg = self.pkg['nsp']; blob = bytearray(pkg.path.read_bytes())

@@ -11,7 +11,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: S7bis Linux Horizon layer and AOT support found booting Xenoblade Chronicles 2; tests use synthetic code and fake guest memory, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/gen_trivial_overrides.py       |  58 ++++
  dm/tools/horizon_account.py             |  82 +++++
@@ -40,7 +39,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
 
 diff --git a/dm/tools/gen_trivial_overrides.py b/dm/tools/gen_trivial_overrides.py
 new file mode 100644
-index 0000000..78f4bd0
+index 000000000..78f4bd0af
 --- /dev/null
 +++ b/dm/tools/gen_trivial_overrides.py
 @@ -0,0 +1,58 @@
@@ -104,7 +103,7 @@ index 0000000..78f4bd0
 +if __name__ == '__main__': main()
 diff --git a/dm/tools/horizon_account.py b/dm/tools/horizon_account.py
 new file mode 100644
-index 0000000..3ba664f
+index 000000000..3ba664faa
 --- /dev/null
 +++ b/dm/tools/horizon_account.py
 @@ -0,0 +1,82 @@
@@ -192,7 +191,7 @@ index 0000000..3ba664f
 +returns('_ZN2nn7account28DeleteSaveDataThumbnailImageERKNS0_3UidE', 'save-data thumbnail; the host keeps none')
 diff --git a/dm/tools/horizon_fs.py b/dm/tools/horizon_fs.py
 new file mode 100644
-index 0000000..94e3e77
+index 000000000..94e3e7718
 --- /dev/null
 +++ b/dm/tools/horizon_fs.py
 @@ -0,0 +1,301 @@
@@ -498,7 +497,7 @@ index 0000000..94e3e77
 +    if d is None: r[0] = RES_INVALID_PATH; return
 +    hz.wr64(r[0], len(d[0])); r[0] = RES_OK
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index 91c53f9..54fdada 100644
+index 91c53f963..54fdada46 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -2,7 +2,7 @@
@@ -873,7 +872,7 @@ index 91c53f9..54fdada 100644
      def svc_SendSyncRequestWithUserBuffer(self, r):
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
 new file mode 100644
-index 0000000..46e8d1c
+index 000000000..46e8d1c0e
 --- /dev/null
 +++ b/dm/tools/horizon_nvn.py
 @@ -0,0 +1,434 @@
@@ -1313,7 +1312,7 @@ index 0000000..46e8d1c
 +    r[0] = hz.nvn.lookup(hz.cstring(r[0]))
 diff --git a/dm/tools/horizon_oe.py b/dm/tools/horizon_oe.py
 new file mode 100644
-index 0000000..bda57d5
+index 000000000..bda57d553
 --- /dev/null
 +++ b/dm/tools/horizon_oe.py
 @@ -0,0 +1,115 @@
@@ -1434,7 +1433,7 @@ index 0000000..bda57d5
 +hle('_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv', 'whether an inactivity extension is requested: no')(lambda hz, r: r.__setitem__(0, 0))
 diff --git a/dm/tools/horizon_overrides.py b/dm/tools/horizon_overrides.py
 new file mode 100644
-index 0000000..5ec1084
+index 000000000..5ec108472
 --- /dev/null
 +++ b/dm/tools/horizon_overrides.py
 @@ -0,0 +1,43 @@
@@ -1482,7 +1481,7 @@ index 0000000..5ec1084
 +    exported = set().union(*(m.exports for m in horizon.ms.modules))
 +    return {sym: (lambda r, f=fn: f(horizon, r)) for sym, (fn, _) in TABLE.items() if sym in exported}
 diff --git a/dm/tools/horizon_services.py b/dm/tools/horizon_services.py
-index 838c858..fa76382 100644
+index 838c8582c..fa763822b 100644
 --- a/dm/tools/horizon_services.py
 +++ b/dm/tools/horizon_services.py
 @@ -14,7 +14,7 @@ class ServiceManager(Service):
@@ -1496,7 +1495,7 @@ index 838c858..fa76382 100644
          return Response(OK, objects=[Session(f(self.hz))])
 diff --git a/dm/tools/horizon_trivial.py b/dm/tools/horizon_trivial.py
 new file mode 100644
-index 0000000..285e3e4
+index 000000000..285e3e4b2
 --- /dev/null
 +++ b/dm/tools/horizon_trivial.py
 @@ -0,0 +1,263 @@
@@ -1765,7 +1764,7 @@ index 0000000..285e3e4
 +]
 diff --git a/dm/tools/horizon_vi.py b/dm/tools/horizon_vi.py
 new file mode 100644
-index 0000000..3ee6792
+index 000000000..3ee6792ed
 --- /dev/null
 +++ b/dm/tools/horizon_vi.py
 @@ -0,0 +1,99 @@
@@ -1870,7 +1869,7 @@ index 0000000..3ee6792
 +def nv_dump(hz, r): hz.note('nv::DumpGraphicsMemoryInfo')
 diff --git a/dm/tools/nvn_layout.py b/dm/tools/nvn_layout.py
 new file mode 100644
-index 0000000..d616109
+index 000000000..d61610946
 --- /dev/null
 +++ b/dm/tools/nvn_layout.py
 @@ -0,0 +1,172 @@
@@ -2047,7 +2046,7 @@ index 0000000..d616109
 +    o.align = SPARSE_TILE if sparse_of(d) else 512
 +    return o
 diff --git a/dm/tools/tests/test_horizon_hle.py b/dm/tools/tests/test_horizon_hle.py
-index 2d89b19..99acf72 100644
+index 2d89b1961..99acf726a 100644
 --- a/dm/tools/tests/test_horizon_hle.py
 +++ b/dm/tools/tests/test_horizon_hle.py
 @@ -23,7 +23,7 @@ class FakeAot:
@@ -2139,7 +2138,7 @@ index 2d89b19..99acf72 100644
  class Ipc(unittest.TestCase):
 diff --git a/dm/tools/tests/test_horizon_services.py b/dm/tools/tests/test_horizon_services.py
 new file mode 100644
-index 0000000..b613143
+index 000000000..b61314355
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_services.py
 @@ -0,0 +1,243 @@

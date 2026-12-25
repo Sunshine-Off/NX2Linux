@@ -24,6 +24,7 @@ STEPS = ('check', 'extract', 'modules', 'manifest', 'recompile')
 TOOLS = nx2linux.ROOT / 'engine' / 'dm' / 'tools'
 EXIT = {'usage': 2, 'missing': 3, 'failed': 4}
 NSO_MAGIC = b'NSO0'
+CONVERTER = ('elf_module', 'jump_tables', 'nso2elf', 'nso_code', 'nso', 'decomp')   # the engine's modules that a conversion runs: what they say goes into the manifests
 
 
 class BuildError(Exception):
@@ -106,6 +107,11 @@ def fingerprint(path: Path) -> str:
     return f'{st.st_size}:{st.st_mtime_ns}'
 
 
+def converter_id() -> str:
+    """Names the code that makes the modules. An engine update can find other functions in the same NSO, and elf_module.load_manifest refuses a manifest that the present code would not write"""
+    return hashlib.sha256(''.join(sha256(TOOLS / f'{name}.py') for name in CONVERTER).encode()).hexdigest()[:16]
+
+
 class Build:
     def __init__(self, opts: Options, on_event: Callable[[dict], None]):
         self.o, self.emit = opts, on_event
@@ -145,11 +151,13 @@ class Build:
             raise BuildError('check', 'refusing to write game data inside the repository', EXIT['usage'])
 
     def title_id(self) -> str:
-        r = subprocess.run(['dotnet', 'run', '-c', 'Release', '--project', str(nx2linux.NX_EXTRACT), '--', str(self.keys), '--title', str(self.o.nsp)], capture_output=True, text=True)
-        found = nx2linux.TITLE_RE.search(r.stdout or '')
-        if r.returncode != 0 or not found:
-            raise BuildError('extract', 'the package has no readable title ID. Check that --keys is the prod.keys of this console generation and that the file is a complete NSP or XCI', r.returncode or 5)
-        return found.group(1)
+        try:
+            title, *others = nx2linux.application_ids(self.keys, self.o.nsp)
+        except nx2linux.PackageError as error:
+            raise BuildError('extract', str(error), error.code) from None
+        if others:
+            self.event('extract', 'progress', line=f'the package holds several games: {title} is built and not {", ".join(others)}')
+        return title
 
     def run_extract(self) -> None:
         inputs = {'nsp': fingerprint(self.o.nsp), 'update': fingerprint(self.o.update) if self.o.update else '', 'keys': fingerprint(self.keys)}
@@ -157,7 +165,7 @@ class Build:
         if self.done('extract', inputs, outputs):
             return self.event('extract', 'skipped', reason='unchanged')
         self.event('extract', 'start')
-        cmd = ['dotnet', 'run', '-c', 'Release', '--project', str(nx2linux.NX_EXTRACT), '--', str(self.keys), str(self.o.nsp), str(self.o.update) if self.o.update else '-', str(self.root), '--romfs-image']
+        cmd = nx2linux.nx_extract_command(self.keys, self.o.nsp, self.o.update or '-', self.root, '--romfs-image', '--app', self.state['title_id'])
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for line in p.stdout:
             self.event('extract', 'progress', line=line.rstrip())
@@ -182,7 +190,7 @@ class Build:
         nsos = [p for p in self.nso_files() if p.name != 'rtld']   # rtld is the host's: the loader never loads it
         if not any(p.name == 'main' for p in nsos):
             raise BuildError('modules', f'ExeFS has no main module (found: {", ".join(p.name for p in nsos) or "nothing"})')
-        inputs = {p.name: sha256(p) for p in nsos}
+        inputs = {'converter': converter_id(), 'nso': {p.name: sha256(p) for p in nsos}}
         outputs = [self.root / 'modules' / f'{p.name}.manifest.json' for p in nsos]
         if self.done('modules', inputs, outputs):
             return self.event('modules', 'skipped', reason='unchanged')
@@ -211,7 +219,7 @@ class Build:
         self.event('manifest', 'done', path=str(self.manifest_path))
 
     def run_recompile(self) -> None:
-        inputs = {'modules': self.state['steps']['manifest']['inputs'], 'jit': self.o.jit, 'remill': lifter()}
+        inputs = {'modules': self.state['steps']['manifest']['inputs'], 'converter': converter_id(), 'jit': self.o.jit, 'remill': lifter()}
         cache = self.o.cache or nx2linux.xdg_dir('cache') / 'aot-cache'
         if self.done('recompile', inputs, [self.root / 'build.json']):
             return self.event('recompile', 'skipped', reason='unchanged')

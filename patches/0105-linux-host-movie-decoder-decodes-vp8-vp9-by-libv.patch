@@ -4,6 +4,9 @@ Date: Wed, 4 Nov 2026 21:15:34 +0100
 Subject: [PATCH] Linux host: movie::Decoder decodes (VP8 / VP9 by libvpx,
  Vorbis by stb_vorbis) and a probe plays a RomFS movie through the SDK's own
  extractor
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 horizon_movie.py follows the Mach host's protocol (inputs, output slots, four events, SDK 3 constructor numbering); linux/host/movie.c decodes (libvpx loaded at run time). The SDK's Extractor is left to run as lifted code. movie_probe.py (NX2LINUX_MOVIE_PROBE) verifies against ffmpeg: Xenoblade 2's movies come out picture for picture identical. Without the decoders the openings are still refused explicitly.
 
@@ -12,7 +15,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux milestone E: the game's movies decode (the Decoder behind the SDK's movie player was a stub answering 0)
 Issue: none yet (NX2Linux, branch Téo/jalon-e-audio-saves-video)
-
 ---
  dm/tools/horizon_audio.py            |   6 +-
  dm/tools/horizon_movie.py            | 450 ++++++++++++++++++++++++++-
@@ -29,7 +31,7 @@ Issue: none yet (NX2Linux, branch Téo/jalon-e-audio-saves-video)
  create mode 100644 dm/tools/tests/test_movie_decoder.py
 
 diff --git a/dm/tools/horizon_audio.py b/dm/tools/horizon_audio.py
-index 8f528b1..a81d1dd 100644
+index 8f528b1e9..a81d1dd8f 100644
 --- a/dm/tools/horizon_audio.py
 +++ b/dm/tools/horizon_audio.py
 @@ -190,7 +190,11 @@ def open_renderer(hz, r):
@@ -46,7 +48,7 @@ index 8f528b1..a81d1dd 100644
  
  @reg('_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE', 'stops the host tick')
 diff --git a/dm/tools/horizon_movie.py b/dm/tools/horizon_movie.py
-index 76c5945..1c87b4d 100644
+index 76c5945b5..1c87b4d58 100644
 --- a/dm/tools/horizon_movie.py
 +++ b/dm/tools/horizon_movie.py
 @@ -1,7 +1,12 @@
@@ -517,7 +519,7 @@ index 76c5945..1c87b4d 100644
 +if movie_codec.library_path(): _decoder_handlers()
 +else: _install()   # the decoders are not built: the openings are refused
 diff --git a/dm/tools/horizon_overrides.py b/dm/tools/horizon_overrides.py
-index 749a0a5..0a577b0 100644
+index 749a0a51c..0a577b0c0 100644
 --- a/dm/tools/horizon_overrides.py
 +++ b/dm/tools/horizon_overrides.py
 @@ -58,10 +58,10 @@ def install(horizon):
@@ -535,7 +537,7 @@ index 749a0a5..0a577b0 100644
      for sym in TABLE: ORIGIN.setdefault(sym, 'handwritten')
 diff --git a/dm/tools/movie_codec.py b/dm/tools/movie_codec.py
 new file mode 100644
-index 0000000..02e4fb1
+index 000000000..02e4fb1dd
 --- /dev/null
 +++ b/dm/tools/movie_codec.py
 @@ -0,0 +1,74 @@
@@ -615,7 +617,7 @@ index 0000000..02e4fb1
 +        if self.handle: lib().nx2mv_vorbis_close(self.handle); self.handle = None
 diff --git a/dm/tools/movie_probe.py b/dm/tools/movie_probe.py
 new file mode 100644
-index 0000000..1fcdb4e
+index 000000000..1fcdb4e67
 --- /dev/null
 +++ b/dm/tools/movie_probe.py
 @@ -0,0 +1,141 @@
@@ -761,7 +763,7 @@ index 0000000..1fcdb4e
 +    except Exception as e:
 +        import traceback; hz.log('[probe] FAILED: ' + traceback.format_exc().replace('\n', ' | '))
 diff --git a/dm/tools/tests/test_horizon_movie.py b/dm/tools/tests/test_horizon_movie.py
-index 2975eef..9797e50 100644
+index 2975eeff6..9797e501e 100644
 --- a/dm/tools/tests/test_horizon_movie.py
 +++ b/dm/tools/tests/test_horizon_movie.py
 @@ -1,10 +1,11 @@
@@ -801,7 +803,7 @@ index 2975eef..9797e50 100644
          self.assertEqual(call(hz, '_ZN5movie9Extractor13SetDataSourceEPKc', 0x10, 0x100), hm.NO_IMPLEMENTATION)
 diff --git a/dm/tools/tests/test_movie_codec.py b/dm/tools/tests/test_movie_codec.py
 new file mode 100644
-index 0000000..ccdb965
+index 000000000..ccdb96530
 --- /dev/null
 +++ b/dm/tools/tests/test_movie_codec.py
 @@ -0,0 +1,85 @@
@@ -892,7 +894,7 @@ index 0000000..ccdb965
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_movie_decoder.py b/dm/tools/tests/test_movie_decoder.py
 new file mode 100644
-index 0000000..a3b1fe6
+index 000000000..a3b1fe629
 --- /dev/null
 +++ b/dm/tools/tests/test_movie_decoder.py
 @@ -0,0 +1,214 @@

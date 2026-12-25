@@ -16,7 +16,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: shader constant buffer 1 and textures written after first use
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/aot_lift.py               |  1 +
  dm/tools/aot_runtime.cpp           | 21 ++++++++++++++
@@ -26,7 +25,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  5 files changed, 94 insertions(+), 10 deletions(-)
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 317636d..91f4a8d 100644
+index 317636dc9..91f4a8ded 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -287,6 +287,7 @@ class Aot:
@@ -38,7 +37,7 @@ index 317636d..91f4a8d 100644
          L.aot_stat.argtypes = [ctypes.c_int]; L.aot_stat.restype = ctypes.c_uint64
          L.aot_run.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_uint64]
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index f929be7..ec80ba2 100644
+index f929be700..ec80ba2f4 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -298,6 +298,27 @@ uint32_t aot_cas32(uint64_t a, uint32_t expected, uint32_t desired) {
@@ -70,7 +69,7 @@ index f929be7..ec80ba2 100644
      if (i != S_READS && i != S_WRITES) return g_stats[i];
      std::lock_guard<std::mutex> g(g_counts_mu); uint64_t n = 0;
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index 042731a..d8257a6 100644
+index 042731a9a..d8257a65f 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -3,7 +3,7 @@ textures are read from the game's memory (block-linear, deswizzled by the GPU li
@@ -183,7 +182,7 @@ index 042731a..d8257a6 100644
          self.write_back(d, writeback, 'cs ' + keys[0])
          self.stats['dispatches'] = self.stats.get('dispatches', 0) + 1
 diff --git a/dm/tools/nvn_spirv.py b/dm/tools/nvn_spirv.py
-index 4ba2804..7e4eea5 100644
+index 4ba280459..7e4eea5a2 100644
 --- a/dm/tools/nvn_spirv.py
 +++ b/dm/tools/nvn_spirv.py
 @@ -61,13 +61,22 @@ def early_fragment_tests(ctl, code):
@@ -213,7 +212,7 @@ index 4ba2804..7e4eea5 100644
      elif code[:4] == bytes.fromhex('79563412'): code = code[0x100:]   # a compute code area with a header: the instructions start at +0x100
      path = os.path.join(workdir, key + '.bin'); open(path, 'wb').write(code)
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index cc98866..81d10ab 100644
+index cc98866c0..81d10ab3a 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -184,7 +184,7 @@ class Gpu(unittest.TestCase):

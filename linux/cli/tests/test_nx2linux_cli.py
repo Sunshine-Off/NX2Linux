@@ -168,5 +168,60 @@ class ExtractAndSmokeTests(unittest.TestCase):
             self.assertEqual(nx2linux.smoke(args), 2)
 
 
+class DotnetFailureTests(unittest.TestCase):
+    """application_ids with a fake `dotnet` first on PATH: no .NET and no network needed"""
+    def message(self, output, code=1):
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = Path(temporary) / 'dotnet'
+            (Path(temporary) / 'output').write_text(output)
+            fake.write_text(f'#!/bin/sh\ncat "{temporary}/output"\nexit {code}\n')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {'PATH': temporary + os.pathsep + os.environ['PATH']}), \
+                    self.assertRaises(nx2linux.PackageError) as raised:
+                nx2linux.application_ids(Path('prod.keys'), Path('game.nsp'))
+        self.assertEqual(raised.exception.code, code)
+        return str(raised.exception)
+
+    def test_a_build_failure_shows_the_errors_and_does_not_blame_the_package(self):
+        line = '/x/nx_extract.csproj : error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json.'
+        more = ''.join(f'/x/P.cs({n},1): error CS000{n}: broken [/x/nx_extract.csproj]\n' for n in range(1, 9))
+        text = self.message(f'{line} [/x/nx_extract.csproj]\n{line}\n{more}\nThe build failed. Fix the build errors and run again.\n')
+        self.assertIn('nx_extract could not be built, started or finished', text)
+        self.assertEqual(text.count('error NU1301'), 1)
+        self.assertEqual(sum('error ' in row for row in text.splitlines()), 5)
+        self.assertIn('needs the network', text)
+        self.assertNotIn('--keys', text)
+        self.assertNotIn('cannot be read', text)
+
+    def test_a_runtime_without_the_sdk_says_so_and_gives_no_network_hint(self):
+        text = self.message("The command could not be loaded, possibly because:\n  * You intended to execute a .NET application:\n"
+                            "      The application 'run' does not exist or is not a managed .dll or .exe.\n"
+                            "  * You intended to execute a .NET SDK command:\n      No .NET SDKs were found.\n\nDownload a .NET SDK:\n"
+                            "https://aka.ms/dotnet/download\n\nLearn about SDK resolution:\nhttps://aka.ms/dotnet/sdk-not-found\n", 155)
+        self.assertIn('  No .NET SDKs were found.', text)
+        self.assertNotIn('network', text)
+
+    def test_a_missing_icu_library_says_so_and_gives_no_network_hint(self):
+        text = self.message("Process terminated.\nCouldn't find a valid ICU package installed on the system. Please install libicu (or icu-libs) using your package "
+                            "manager and try again.\n   at System.Environment.FailFast(System.String)\n   at Microsoft.DotNet.Cli.Program.Main(System.String[])\n", 134)
+        self.assertIn('Please install libicu', text)
+        self.assertNotIn('Program.Main', text)
+        self.assertNotIn('network', text)
+
+    def test_a_crash_of_nx_extract_shows_the_exception_and_gives_no_network_hint(self):
+        text = self.message("Unhandled exception. System.UnauthorizedAccessException: Access to the path '/k/prod.keys' is denied.\n"
+                            " ---> System.IO.IOException: Permission denied\n   --- End of inner exception stack trace ---\n"
+                            "   at Interop.ThrowExceptionForIoErrno(ErrorInfo errorInfo, String path, Boolean isDirError)\n"
+                            "   at P.Main(String[] a) in /x/nx_extract/Program.cs:line 51\n", 134)
+        self.assertIn("Access to the path '/k/prod.keys' is denied.", text)
+        self.assertNotIn('Program.cs', text)
+        self.assertNotIn('network', text)
+
+    def test_a_red_reason_is_kept_with_one_full_stop(self):
+        text = self.message('[RED] the NSP is damaged: a broken download.\n', 3)
+        self.assertIn('the package cannot be read: the NSP is damaged: a broken download. Check that --keys', text)
+        self.assertNotIn('..', text)
+
+
 if __name__ == '__main__':
     unittest.main()

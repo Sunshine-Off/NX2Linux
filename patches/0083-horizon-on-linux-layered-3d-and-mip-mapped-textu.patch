@@ -16,7 +16,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: layered, 3D and mip-mapped textures, copies, stencil and input for the Vulkan GPU path
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_gpu.py              |  45 ++++--
  dm/tools/horizon_input.py            |  46 ++++++
@@ -31,7 +30,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  create mode 100644 dm/tools/tests/test_horizon_input.py
 
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index cd3fa9c..0ec4692 100644
+index cd3fa9c2b..0ec469234 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
 @@ -28,17 +28,25 @@ class Buf(C.Structure):
@@ -123,7 +122,7 @@ index cd3fa9c..0ec4692 100644
  
 diff --git a/dm/tools/horizon_input.py b/dm/tools/horizon_input.py
 new file mode 100644
-index 0000000..19d4dab
+index 000000000..19d4dabf9
 --- /dev/null
 +++ b/dm/tools/horizon_input.py
 @@ -0,0 +1,46 @@
@@ -174,7 +173,7 @@ index 0000000..19d4dab
 +            if a <= t < b: scripted |= bit
 +        horizon_hid.state(self.hz).buttons = self.held | scripted
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index a6d10b4..01d5cb4 100644
+index a6d10b45f..01d5cb4c1 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -42,7 +42,8 @@ class Nvn:
@@ -384,7 +383,7 @@ index a6d10b4..01d5cb4 100644
  
  # ---- window ----
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index 97b68a0..d69dc6d 100644
+index 97b68a078..d69dc6dab 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -33,6 +33,12 @@ NVN_TO_VK = {0x01: VK['R8_UNORM'], 0x02: VK['R8_SNORM'], 0x03: VK['R8_UINT'], 0x
@@ -706,7 +705,7 @@ index 97b68a0..d69dc6d 100644
          """The texture handle a shader texture slot reads: from the bound handle table (slot r of combined textures sits at c2 word 8 + 2 r, separate textures from word 90), or, for a bindless
          read, from the word of the uniform buffer the shader names"""
 diff --git a/dm/tools/nvn_spirv.py b/dm/tools/nvn_spirv.py
-index 9d2e234..59f00d2 100644
+index 9d2e23485..59f00d2e9 100644
 --- a/dm/tools/nvn_spirv.py
 +++ b/dm/tools/nvn_spirv.py
 @@ -9,7 +9,7 @@ from pathlib import Path
@@ -728,7 +727,7 @@ index 9d2e234..59f00d2 100644
      return job
  
 diff --git a/dm/tools/nvn_state.py b/dm/tools/nvn_state.py
-index 6116328..b5df9bc 100644
+index 6116328d5..b5df9bc9d 100644
 --- a/dm/tools/nvn_state.py
 +++ b/dm/tools/nvn_state.py
 @@ -43,6 +43,10 @@ DEPTH_STENCIL = Spec('depth_stencil', 8, [('dt', 1), ('dw', 1), ('df', 4), ('st'
@@ -750,7 +749,7 @@ index 6116328..b5df9bc 100644
 +                                   'SetFormat': lambda d, a: d.update(set_format=1, format=a[0]), 'SetTarget': lambda d, a: d.update(set_target=1, target=a[0])}),
  }
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index ebc2b12..a58f371 100644
+index ebc2b12fe..a58f37155 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -17,7 +17,20 @@ layout(location=0) out vec4 o;
@@ -830,7 +829,7 @@ index ebc2b12..a58f371 100644
          lin = bytes((y * 7 + x) & 255 for y in range(rows) for x in range(row_bytes))
 diff --git a/dm/tools/tests/test_horizon_input.py b/dm/tools/tests/test_horizon_input.py
 new file mode 100644
-index 0000000..c8673f2
+index 000000000..c8673f29d
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_input.py
 @@ -0,0 +1,34 @@

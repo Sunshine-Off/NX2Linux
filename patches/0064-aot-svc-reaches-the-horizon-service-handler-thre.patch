@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_aot_svc.py
 
 diff --git a/dm/tools/aot_jit.cpp b/dm/tools/aot_jit.cpp
-index 951f277..d0fcca2 100644
+index 951f2776e..d0fcca2d9 100644
 --- a/dm/tools/aot_jit.cpp
 +++ b/dm/tools/aot_jit.cpp
 @@ -6,7 +6,8 @@
@@ -230,7 +230,7 @@ index 951f277..d0fcca2 100644
  
  extern "C" {
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index a85598b..ba8bc53 100644
+index a85598b25..ba8bc534f 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -11,7 +11,7 @@ from pathlib import Path
@@ -309,7 +309,7 @@ index a85598b..ba8bc53 100644
          return out
  
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 57ebf80..aeb86c2 100644
+index 57ebf800b..aeb86c2b1 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -12,15 +12,23 @@
@@ -449,7 +449,7 @@ index 57ebf80..aeb86c2 100644
      return rc;
  }
 diff --git a/dm/tools/aot_runtime.h b/dm/tools/aot_runtime.h
-index 26e7036..c8d4e22 100644
+index 26e703643..c8d4e221c 100644
 --- a/dm/tools/aot_runtime.h
 +++ b/dm/tools/aot_runtime.h
 @@ -6,7 +6,7 @@
@@ -473,7 +473,7 @@ index 26e7036..c8d4e22 100644
  typedef void (*AotWriteHook)(uint64_t addr, uint64_t n);
  extern AotWriteHook aot_write_hook;
 diff --git a/dm/tools/tests/arm64_ref.py b/dm/tools/tests/arm64_ref.py
-index 06f7702..1051949 100644
+index 06f7702ff..10519495e 100644
 --- a/dm/tools/tests/arm64_ref.py
 +++ b/dm/tools/tests/arm64_ref.py
 @@ -67,24 +67,42 @@ def run_words(words, cases, steps=100):
@@ -524,7 +524,7 @@ index 06f7702..1051949 100644
 +        getattr(handler[0], 'reset', lambda u: None)(uc)
      return out
 diff --git a/dm/tools/tests/test_aot_jit.py b/dm/tools/tests/test_aot_jit.py
-index 2c361c6..6893036 100644
+index 2c361c6c4..6893036e0 100644
 --- a/dm/tools/tests/test_aot_jit.py
 +++ b/dm/tools/tests/test_aot_jit.py
 @@ -162,9 +162,9 @@ class Jit(unittest.TestCase):
@@ -540,7 +540,7 @@ index 2c361c6..6893036 100644
      def test_threads_use_the_jit_at_once(self):
          a = make(('indirect',))
 diff --git a/dm/tools/tests/test_aot_stub.py b/dm/tools/tests/test_aot_stub.py
-index a505ec2..4cca9fd 100644
+index a505ec2c9..4cca9fdb8 100644
 --- a/dm/tools/tests/test_aot_stub.py
 +++ b/dm/tools/tests/test_aot_stub.py
 @@ -1,7 +1,7 @@
@@ -587,7 +587,7 @@ index a505ec2..4cca9fd 100644
  
 diff --git a/dm/tools/tests/test_aot_svc.py b/dm/tools/tests/test_aot_svc.py
 new file mode 100644
-index 0000000..4cb53a9
+index 000000000..4cb53a946
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_svc.py
 @@ -0,0 +1,234 @@
@@ -826,7 +826,7 @@ index 0000000..4cb53a9
 +
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_aot_t3.py b/dm/tools/tests/test_aot_t3.py
-index 04e1c70..c3137f1 100644
+index 04e1c7040..c3137f1f0 100644
 --- a/dm/tools/tests/test_aot_t3.py
 +++ b/dm/tools/tests/test_aot_t3.py
 @@ -102,11 +102,14 @@ class Functions(unittest.TestCase):

@@ -7,7 +7,6 @@ Subject: [PATCH] Linux host: an empty module folder is a red line, and the
 Upstream-Status: fork-only
 Reason: A missing module manifest stops horizon_run with one red line instead of a traceback
 Issue: Sunshine-Off/NX2Linux#9
-
 ---
  dm/tools/elf_module.py                |  1 +
  dm/tools/horizon_run.py               |  6 +++++-
@@ -16,7 +15,7 @@ Issue: Sunshine-Off/NX2Linux#9
  4 files changed, 19 insertions(+), 3 deletions(-)
 
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index 9fe743b..cc3b014 100644
+index 9fe743b9d..cc3b014fa 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -229,6 +229,7 @@ class ModuleSet:
@@ -28,7 +27,7 @@ index 9fe743b..cc3b014 100644
              m, data = load_manifest(p)
              if any(x.name == m['name'] for x in self.modules): raise ModuleError(f'module {m["name"]} loaded twice')
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 5d107bf..dc2767b 100644
+index 5d107bf15..dc2767b92 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -30,7 +30,11 @@ def main():
@@ -45,7 +44,7 @@ index 5d107bf..dc2767b 100644
      ovr = horizon_overrides.install(hz)
      if not a.no_profile: ovr.update(horizon_overrides.install_profile(hz, game.workarounds()))
 diff --git a/dm/tools/tests/nsp_fixture.py b/dm/tools/tests/nsp_fixture.py
-index ccd6786..3fe5f41 100644
+index ccd678690..3fe5f41e3 100644
 --- a/dm/tools/tests/nsp_fixture.py
 +++ b/dm/tools/tests/nsp_fixture.py
 @@ -240,7 +240,7 @@ class Package:
@@ -67,7 +66,7 @@ index ccd6786..3fe5f41 100644
      pkg.icon = b'\xff\xd8\xff\xe0' + rng.randbytes(300) + b'\xff\xd9'
      nacp = bytearray(0x4000); nacp[:len(GAME_NAME)] = GAME_NAME.encode(); nacp[0x200:0x206] = b'Nobody'
 diff --git a/dm/tools/tests/test_linux_failures.py b/dm/tools/tests/test_linux_failures.py
-index d699bed..6c4bac2 100644
+index d699bed22..6c4bac290 100644
 --- a/dm/tools/tests/test_linux_failures.py
 +++ b/dm/tools/tests/test_linux_failures.py
 @@ -108,6 +108,17 @@ class MissingProfile(unittest.TestCase):

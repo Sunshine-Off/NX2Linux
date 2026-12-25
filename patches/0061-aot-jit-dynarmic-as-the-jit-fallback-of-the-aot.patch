@@ -36,7 +36,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 diff --git a/dm/tools/aot_jit.cpp b/dm/tools/aot_jit.cpp
 new file mode 100644
-index 0000000..951f277
+index 000000000..951f2776e
 --- /dev/null
 +++ b/dm/tools/aot_jit.cpp
 @@ -0,0 +1,250 @@
@@ -291,7 +291,7 @@ index 0000000..951f277
 +void aot_jit_log_clear() { std::lock_guard<std::mutex> g(g_log_mu); g_log.clear(); g_seq = 0; }
 +}
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index dc96694..cb8f148 100644
+index dc9669422..cb8f1485e 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -11,7 +11,7 @@ from pathlib import Path
@@ -393,7 +393,7 @@ index dc96694..cb8f148 100644
      class _Guest(ctypes.Structure):
          _fields_ = [('x', ctypes.c_uint64 * 31), ('sp', ctypes.c_uint64), ('nzcv', ctypes.c_uint64)]
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index d2b0ace..fb6abfa 100644
+index d2b0ace49..fb6abfabd 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -4,7 +4,7 @@
@@ -520,7 +520,7 @@ index d2b0ace..fb6abfa 100644
      }
 diff --git a/dm/tools/aot_runtime.h b/dm/tools/aot_runtime.h
 new file mode 100644
-index 0000000..3c769a4
+index 000000000..3c769a43a
 --- /dev/null
 +++ b/dm/tools/aot_runtime.h
 @@ -0,0 +1,25 @@
@@ -551,7 +551,7 @@ index 0000000..3c769a4
 +}
 diff --git a/dm/tools/tests/test_aot_jit.py b/dm/tools/tests/test_aot_jit.py
 new file mode 100644
-index 0000000..2c361c6
+index 000000000..2c361c6c4
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_jit.py
 @@ -0,0 +1,202 @@
@@ -758,7 +758,7 @@ index 0000000..2c361c6
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/dm/tools/tests/test_aot_t3.py b/dm/tools/tests/test_aot_t3.py
-index bc2433a..04e1c70 100644
+index bc2433a00..04e1c7040 100644
 --- a/dm/tools/tests/test_aot_t3.py
 +++ b/dm/tools/tests/test_aot_t3.py
 @@ -39,7 +39,7 @@ def same(test, a, b, what):

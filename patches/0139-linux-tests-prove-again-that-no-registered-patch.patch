@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shikosu <teovidal01@gmail.com>
+Date: Fri, 25 Dec 2026 14:21:18 +0100
+Subject: [PATCH] Linux tests: prove again that no registered patch changes the
+ conversion
+
+The engine's sdk_patches.py no longer has patches by build ID (CUTS). It
+has rules that find a function in any build (MATCH_CUTS), and so has the
+new engine_patches.py. The test registered a cut in sdk_patches.CUTS.
+
+It now registers a patch of the synthetic NSO in a game profile's
+patches.py, once by build ID and once by function, and runs the real
+rewriter first: its output has the patch, so the registration is good. The
+Linux conversion with the same profile selected gives the same bytes as
+without. A second test lists every file, module and search pattern a
+conversion opens: none is a patch file, which covers the shared rules too.
+The same listing of the rewriter shows all of them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+Upstream-Status: fork-only
+Reason: The proof that the Linux conversion ignores the rewriter's patches used a table the engine removed
+Issue: Sunshine-Off/NX2Linux#67
+---
+ dm/tools/tests/test_linux_no_rewriter.py | 72 ++++++++++++++++++++----
+ 1 file changed, 62 insertions(+), 10 deletions(-)
+
+diff --git a/dm/tools/tests/test_linux_no_rewriter.py b/dm/tools/tests/test_linux_no_rewriter.py
+index 0426f067..81f45f92 100644
+--- a/dm/tools/tests/test_linux_no_rewriter.py
++++ b/dm/tools/tests/test_linux_no_rewriter.py
+@@ -1,7 +1,11 @@
+-"""The Linux chain does not run the Apple rewriter (patch_nso.py) and does not need its patches (sdk_patches.py, dm/games/<id>/patches.py): decision of NX2Linux phase 1, docs/linux/architecture.md.
+-What replaces it is a deterministic NSO -> ELF + manifest conversion (elf_module.convert_nso). Proven here on synthetic NSOs: the same NSO gives the same bytes, in any output folder and under any name
+-of the folder, and no registered patch or build ID can change the result because the conversion never reads them. No game file is needed."""
++"""The Linux chain does not run the Apple rewriter (patch_nso.py) and does not need its patches (sdk_patches.py, engine_patches.py, dm/games/<id>/patches.py): decision of NX2Linux phase 1,
++docs/linux/architecture.md. What replaces it is a deterministic NSO -> ELF + manifest conversion (elf_module.convert_nso). Proven here on synthetic NSOs: the same NSO gives the same bytes, in any output
++folder and under any name of the folder, and no registered patch, by build ID or by function, can change the result because the conversion never reads them. Each proof has its control: the rewriter, run on
++the same NSO with the same patches, applies them and opens their files. No game file is needed."""
+ import hashlib
++import json
++import os
++import subprocess
+ import sys
+ import tempfile
+ import unittest
+@@ -17,6 +21,27 @@ try: import capstone  # noqa: F401
+ except ImportError: capstone = None
+ 
+ 
++GAME = '0100F00DBEEF0000'
++# Runs a chain in a process of its own and prints what it opened, imported or searched for (Python's audit events), whichever way it did
++CONVERT = 'import elf_module; elf_module.convert_nso(nso, out, "main")'
++REWRITE = 'import runpy; sys.argv = [tools + "/patch_nso.py", nso, out, "main"]; runpy.run_path(sys.argv[0], run_name="__main__")'
++AUDITED = """
++import json, sys
++tools, nso, out, report = sys.argv[1:]
++sys.path.insert(0, tools)
++seen = set()
++sys.addaudithook(lambda event, args: seen.add(str(args[0])) if event in ("open", "import", "glob.glob", "os.scandir", "os.listdir") else None)
++%s
++names = sorted(seen)
++open(report, "w").write(json.dumps(names))
++"""
++
++
++def registry_files(names):
++    """Which of the rewriter's patch files are among file names, module names and search patterns: the shared ones and any patches.py"""
++    return sorted({stem for n in names if (stem := Path(n).name.split('.')[0]) in ('sdk_patches', 'engine_patches', 'patches', 'patch_nso', 'nso_match')})
++
++
+ def digest(*paths): return [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths]
+ 
+ 
+@@ -38,14 +63,41 @@ class Conversion(unittest.TestCase):
+         self.assertEqual(m['build_id'], self.nso.read_bytes()[0x40:0x60].hex())
+         self.assertEqual(m['name'], 'main')
+ 
++    def child(self, chain, folder, **env):
++        """The chain (CONVERT or REWRITE) on the NSO in a clean process: what it opened and what it printed"""
++        out, report = Path(self.tmp.name) / folder, Path(self.tmp.name) / f'{folder}.json'
++        clean = {k: v for k, v in os.environ.items() if not k.startswith('DM_')}
++        r = subprocess.run([sys.executable, '-I', '-c', AUDITED % chain, str(TOOLS), str(self.nso), str(out), str(report)], capture_output=True, text=True, env=clean | env, timeout=300)
++        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
++        return json.loads(report.read_text()), r.stdout
++
++    def converted(self, folder): return digest(*(Path(self.tmp.name) / folder / n for n in ('main.elf', 'main.manifest.json')))
++
+     def test_registered_patches_cannot_change_the_result(self):
+-        # Make the registered build ID of this NSO look like one patch_nso would cut, then convert again: sdk_patches is not read by the conversion, so nothing moves
+-        import sdk_patches
+-        before = digest(*self.convert('before'))
+-        bid = self.nso.read_bytes()[0x40:0x60][:16].hex()
+-        sdk_patches.CUTS[bid] = [(0x0, '00000000', 'ffffffff', 'a cut that must never be applied on Linux')]
+-        self.addCleanup(sdk_patches.CUTS.pop, bid, None)
+-        self.assertEqual(digest(*self.convert('after')), before)
++        # Two patches the rewriter really applies to this NSO, in the forms the registry has: by build ID (CUTS), and by the function's fingerprint (MATCH_CUTS) of the selected game's profile
++        import nso, nso_match
++        module = nso.cli_read(str(self.nso)); bid = self.nso.read_bytes()[0x40:0x50].hex()
++        m, _ = em.load_manifest(self.convert('before')[1])
++        at = next(e['addr'] for e in m['exports'] if e['name'] == 'mod_table_call')
++        old, nop = bytes(module.image[at:at + 4]).hex(), '1f2003d5'
++        rule = nso_match.Image(bytes(module.image), module.text_end).recipe(at, old, nop, 'a function that must stay as it is on Linux')
++        forms = {'CUTS': {bid: [(at, old, nop, 'a cut that must never be applied on Linux')]}, 'MATCH_CUTS': {'main': [rule]}}
++        self.child(REWRITE, 'plain')
++        plain = (Path(self.tmp.name) / 'plain/main.patched.bin').read_bytes()
++        for form, table in forms.items():
++            with self.subTest(form):
++                games = Path(self.tmp.name) / f'games-{form}'; (games / GAME).mkdir(parents=True)
++                (games / GAME / 'patches.py').write_text(f'{form} = {table!r}\n')
++                env = {'DM_GAMES_DIR': str(games), 'DM_GAME': str(games / GAME)}
++                self.child(REWRITE, f'rewritten-{form}', **env)
++                rewritten = (Path(self.tmp.name) / f'rewritten-{form}/main.patched.bin').read_bytes()
++                self.assertEqual((plain[at:at + 4].hex(), rewritten[at:at + 4].hex()), (old, nop))   # the control: the patch is registered, names this NSO and changes it
++                self.child(CONVERT, f'after-{form}', **env)
++                self.assertEqual(self.converted(f'after-{form}'), self.converted('before'))
++
++    def test_the_conversion_opens_none_of_the_registry(self):   # so the SDK-wide and engine-wide patches (sdk_patches.py, engine_patches.py), which apply to every game, cannot change it either
++        self.assertEqual(registry_files(self.child(CONVERT, 'audited')[0]), [])
++        self.assertEqual(registry_files(self.child(REWRITE, 'audited-rewriter')[0]), ['engine_patches', 'nso_match', 'patch_nso', 'patches', 'sdk_patches'])   # the control: the audit sees them
+ 
+ 
+ if __name__ == '__main__':

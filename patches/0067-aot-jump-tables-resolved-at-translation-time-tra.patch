@@ -32,7 +32,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_jump_tables.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 15dc24b..1388a48 100644
+index 15dc24bce..1388a487c 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -6,7 +6,7 @@ and a generated table of the functions' addresses, into one shared library that
@@ -244,7 +244,7 @@ index 15dc24b..1388a48 100644
          L = self.lib
          L.aot_map.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index 33a59b9..c721ac6 100644
+index 33a59b927..c721ac647 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -8,13 +8,15 @@
@@ -322,7 +322,7 @@ index 33a59b9..c721ac6 100644
      print(elf, man)
 diff --git a/dm/tools/jump_tables.py b/dm/tools/jump_tables.py
 new file mode 100644
-index 0000000..f16d9b4
+index 000000000..f16d9b402
 --- /dev/null
 +++ b/dm/tools/jump_tables.py
 @@ -0,0 +1,106 @@
@@ -433,7 +433,7 @@ index 0000000..f16d9b4
 +        k += 1
 +    return JumpTable(ins[i].address, taddr, tuple(sorted(targets))) if targets else None
 diff --git a/dm/tools/module_validate.py b/dm/tools/module_validate.py
-index 37e15b1..264e21d 100644
+index 37e15b147..264e21d47 100644
 --- a/dm/tools/module_validate.py
 +++ b/dm/tools/module_validate.py
 @@ -81,15 +81,20 @@ def cmd_coverage(a):
@@ -513,7 +513,7 @@ index 37e15b1..264e21d 100644
      a = p.parse_args()
      Path(a.work).mkdir(parents=True, exist_ok=True)
 diff --git a/dm/tools/tests/module_fixture.py b/dm/tools/tests/module_fixture.py
-index 5634b68..79f4050 100644
+index 5634b681f..79f405022 100644
 --- a/dm/tools/tests/module_fixture.py
 +++ b/dm/tools/tests/module_fixture.py
 @@ -19,6 +19,7 @@ class Fn:
@@ -577,7 +577,7 @@ index 5634b68..79f4050 100644
 +    return dict(name='d', funcs=[Fn('d_switch', True, d_switch)], data=[('d_table', False, bytes([0, 2, 4, 6]))])
 diff --git a/dm/tools/tests/test_aot_cache.py b/dm/tools/tests/test_aot_cache.py
 new file mode 100644
-index 0000000..261bec2
+index 000000000..261bec2b2
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_cache.py
 @@ -0,0 +1,87 @@
@@ -669,7 +669,7 @@ index 0000000..261bec2
 +
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_aot_realistic.py b/dm/tools/tests/test_aot_realistic.py
-index 5efa5e8..ed09c12 100644
+index 5efa5e8e3..ed09c12c6 100644
 --- a/dm/tools/tests/test_aot_realistic.py
 +++ b/dm/tools/tests/test_aot_realistic.py
 @@ -1,6 +1,6 @@
@@ -753,7 +753,7 @@ index 5efa5e8..ed09c12 100644
  if __name__ == '__main__':
      unittest.main()
 diff --git a/dm/tools/tests/test_elf_module.py b/dm/tools/tests/test_elf_module.py
-index 767f4de..89bba4a 100644
+index 767f4def0..89bba4a15 100644
 --- a/dm/tools/tests/test_elf_module.py
 +++ b/dm/tools/tests/test_elf_module.py
 @@ -183,6 +183,28 @@ class LoadingWithJit(unittest.TestCase):
@@ -787,7 +787,7 @@ index 767f4de..89bba4a 100644
          d, paths = make_dir(mf.module_a())
 diff --git a/dm/tools/tests/test_jump_tables.py b/dm/tools/tests/test_jump_tables.py
 new file mode 100644
-index 0000000..225e63a
+index 000000000..225e63af7
 --- /dev/null
 +++ b/dm/tools/tests/test_jump_tables.py
 @@ -0,0 +1,91 @@

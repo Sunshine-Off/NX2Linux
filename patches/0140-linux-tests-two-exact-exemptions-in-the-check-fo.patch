@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shikosu <teovidal01@gmail.com>
+Date: Fri, 25 Dec 2026 14:22:42 +0100
+Subject: [PATCH] Linux tests: two exact exemptions in the check for Apple
+ tools
+
+Two engine modules in the Linux chain now name an Apple tool. native_c.py
+builds a C library with cc on Linux and with xcrun clang on a Mac, and nso
+imports it through decomp. romfs_image.py holds the file name of a Metal
+library, for its packing half.
+
+The check drops only what cannot run on Linux in native_c.py, the branches
+of `sys.platform == 'darwin'`, and only these file names in
+romfs_image.py, of which the chain uses read_index alone. Any other use in
+these two modules still fails, as does any use elsewhere, guarded or not.
+Tests hold each exemption to its reason, and a build with native_c.py on
+Linux calls no Apple tool while the same call as a Mac does. The modules of
+the rewriter that are new (engine_patches, nso_match) join the ones the
+chain must not import.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+Upstream-Status: fork-only
+Reason: The Linux chain now imports two engine modules that name an Apple tool without running one on Linux
+Issue: Sunshine-Off/NX2Linux#67
+---
+ dm/tools/tests/test_linux_path_no_apple.py | 116 ++++++++++++++++++---
+ 1 file changed, 100 insertions(+), 16 deletions(-)
+
+diff --git a/dm/tools/tests/test_linux_path_no_apple.py b/dm/tools/tests/test_linux_path_no_apple.py
+index 9841b479..b3cfdb24 100644
+--- a/dm/tools/tests/test_linux_path_no_apple.py
++++ b/dm/tools/tests/test_linux_path_no_apple.py
+@@ -1,11 +1,14 @@
+ """The Linux chain (extraction output -> elf_module -> lift -> horizon_run) never reaches Xcode, Metal or xcrun.
+ 
+-Static: the modules the Linux entry points import, followed through every `import` statement (also those inside functions), are neither an Apple-only module nor mention an Apple tool.
+-Dynamic: importing the entry points in a clean interpreter loads no Apple-only module, and a PATH that holds recording stubs for xcrun and xcodebuild sees no call.
++Static: the modules the Linux entry points import, followed through every `import` statement (also those inside functions), are neither an Apple-only module nor mention an Apple tool, but for the two
++modules of EXEMPT, each for one stated reason that is checked.
++Dynamic: importing the entry points in a clean interpreter, and building the C library of native_c.py there, loads no Apple-only module, and a PATH that holds recording stubs for xcrun and xcodebuild sees
++no call.
+ No game file or key is needed."""
+ import ast
+ import os
+ import re
++import shutil
+ import subprocess
+ import sys
+ import tempfile
+@@ -19,7 +22,7 @@ REPO = DM.parent
+ # The files the Linux chain starts from: the module converter, the runner and what the runner registers
+ ENTRIES = ('elf_module', 'horizon_run', 'horizon_hle', 'horizon_overrides', 'aot_lift', 'horizon_game')
+ # Modules of the Apple chain: they must stay out of the Linux closure
+-APPLE_ONLY = {'build_ipa_from_nsp', 'patch_nso', 'sdk_patches'}
++APPLE_ONLY = {'build_ipa_from_nsp', 'patch_nso', 'sdk_patches', 'engine_patches', 'nso_match'}
+ APPLE_TOOL = re.compile(r'\b(xcrun|xcodebuild|xcode-select|metallib|metal-ar|metal)\b(?!\w)')
+ SEARCH = (TOOLS, DM / 'games', REPO / 'scripts')
+ 
+@@ -51,9 +54,49 @@ def closure(entries):
+     return seen
+ 
+ 
+-def code_without_comments(path):
++def is_darwin_check(node):
++    return ast.dump(node) == ast.dump(ast.parse("sys.platform == 'darwin'", mode='eval').body)
++
++
++class WithoutDarwinBranches(ast.NodeTransformer):
++    """Removes what runs only when `sys.platform == 'darwin'`, written just so: the body of an `if`, and what follows the check in an `and`. Its else branch, any other condition (`!=`, `or`, `not`) and
++    code after the `if` stay, as they can run on Linux"""
++    def visit_If(self, node):
++        operands = node.test.values if isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And) else [node.test]
++        self.generic_visit(node)
++        if any(is_darwin_check(v) for v in operands): node.body = [ast.Pass()]
++        return node
++
++    def visit_BoolOp(self, node):
++        if isinstance(node.op, ast.And):
++            at = next((i for i, v in enumerate(node.values) if is_darwin_check(v)), None)
++            if at is not None: node.values = node.values[:at + 1] + [ast.Constant(True)]
++        return self.generic_visit(node)
++
++
++class WithoutFileNames(ast.NodeTransformer):
++    """Removes string constants that are exactly one of these names of data files"""
++    def __init__(self, *names): self.names = names
++    def visit_Constant(self, node): return ast.Constant('') if node.value in self.names else node
++
++
++# The only modules of the closure that may name an Apple tool, and the one way each may. Anything else in them is reported as in any other module
++EXEMPT = {
++    # builds yaz0.c with cc on Linux and with xcrun clang on a Mac. The chain imports it through nso -> decomp, for a Yaz0 decompressor that no NSO needs
++    'native_c': WithoutDarwinBranches(),
++    # the suffix of the shader files that the Mac app gets with an image and the name of one of them, for the packing half of the module. The chain uses only read_index, which reads an image's index
++    'romfs_image': WithoutFileNames('.metallib', 'gl_shaders.metallib'),
++}
++
++
++def apple_tools(path, exemption=None):
++    return sorted(set(APPLE_TOOL.findall(code_without_comments(path, exemption))))
++
++
++def code_without_comments(path, exemption=None):
+     """The source with comments and docstrings removed: a word in prose is not a call"""
+     tree = ast.parse(path.read_text(), str(path))
++    if exemption: tree = exemption.visit(tree)
+     for node in ast.walk(tree):
+         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body \
+                 and isinstance(node.body[0], ast.Expr) and isinstance(getattr(node.body[0], 'value', None), ast.Constant) \
+@@ -72,9 +115,36 @@ class Static(unittest.TestCase):
+         self.assertEqual(sorted(APPLE_ONLY & set(c)), [])
+ 
+     def test_closure_never_names_an_apple_tool(self):
+-        hits = {n: sorted(set(APPLE_TOOL.findall(code_without_comments(p)))) for n, p in closure(ENTRIES).items()}
++        hits = {n: apple_tools(p, EXEMPT.get(n)) for n, p in closure(ENTRIES).items()}
+         self.assertEqual({n: h for n, h in hits.items() if h}, {})
+ 
++    def test_each_exemption_is_needed_and_covers_what_its_reason_says(self):   # a module that left the closure or no longer names a tool loses its exemption
++        c = closure(ENTRIES)
++        self.assertEqual({n: apple_tools(c[n]) for n in EXEMPT}, {'native_c': ['xcode-select', 'xcrun'], 'romfs_image': ['metallib']})
++        used = {node.attr for p in c.values() for node in ast.walk(ast.parse(p.read_text())) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'romfs_image'}
++        self.assertEqual(used, {'read_index'})
++        image = ast.parse(c['romfs_image'].read_text())
++        functions = {f.name: {n.id for n in ast.walk(f) if isinstance(n, ast.Name)} for f in image.body if isinstance(f, ast.FunctionDef)}
++        self.assertEqual(functions['read_index'] & (set(functions) | {'subprocess', 'os'}), set())   # it reaches no other function of the module, nor a process
++        for p in c.values():
++            for node in ast.walk(ast.parse(p.read_text())):   # no other way in, which the line above would not see
++                self.assertFalse(isinstance(node, ast.ImportFrom) and node.module == 'romfs_image' or isinstance(node, ast.Import) and any(a.name == 'romfs_image' and a.asname for a in node.names), p)
++
++    def test_an_exemption_does_not_cover_a_tool_that_linux_could_run(self):
++        guard = "if sys.platform == 'darwin'"
++        with tempfile.TemporaryDirectory() as d:
++            def found(code, exemption):
++                p = Path(d) / 'm.py'; p.write_text(code)
++                return apple_tools(p, exemption)
++            darwin, names = EXEMPT['native_c'], EXEMPT['romfs_image']
++            for code in (f"{guard}: run(['xcrun'])", f"{guard} and run(['xcrun']): run(['metal'])", f"{guard}:\n    if x: run(['xcrun'])\nelse: run(['cc'])"):
++                self.assertEqual(found(code, darwin), [], code)
++            for code in ("run(['xcrun'])", f"{guard}: pass\nelse: run(['xcrun'])", f"{guard}: pass\nrun(['xcrun'])", f"{guard} or x: run(['xcrun'])", f"{guard} or run(['xcrun']): pass",
++                         f"if run(['xcrun']) and sys.platform == 'darwin': pass", "if sys.platform != 'linux': run(['xcrun'])", "if not sys.platform == 'darwin': run(['xcrun'])", "if x: run(['xcrun'])"):
++                self.assertEqual(found(code, darwin), ['xcrun'], code)
++            self.assertEqual(found("x = ('.metallib', 'gl_shaders.metallib')", names), [])
++            for code in ("run(['metallib'])", "run(['xcrun', 'metallib', 'gl_shaders.metallib'])", "x = 'other.metallib'"): self.assertIn('metallib', found(code, names), code)
++
+     def test_the_walk_sees_a_forbidden_import(self):   # the check itself can fail
+         with tempfile.TemporaryDirectory() as d:
+             (Path(d) / 'a_mod.py').write_text('def f():\n    import patch_nso\n')
+@@ -89,23 +159,37 @@ exit 127
+ 
+ 
+ class Dynamic(unittest.TestCase):
++    def run_with_stubs(self, d, code):
++        """(process, calls the Apple tool stubs saw or None) of code run in a clean interpreter whose PATH starts with the stubs"""
++        calls, bindir = Path(d) / 'calls.txt', Path(d) / 'bin'
++        bindir.mkdir()
++        for tool in ('xcrun', 'xcodebuild', 'xcode-select', 'metal', 'metallib'):
++            (bindir / tool).write_text(STUBS); (bindir / tool).chmod(0o755)
++        env = dict(os.environ, PATH=f'{bindir}{os.pathsep}{os.environ["PATH"]}', NX2_APPLE_CALLS=str(calls))
++        r = subprocess.run([sys.executable, '-I', '-c', f'import sys, json\nsys.path[:0] = {[str(TOOLS), str(DM / "games")]!r}\n' + code], capture_output=True, text=True, env=env, timeout=300)
++        return r, calls.read_text() if calls.exists() else None
++
+     def test_imports_load_no_apple_module_and_run_no_apple_tool(self):
+         with tempfile.TemporaryDirectory() as d:
+-            calls, bindir = Path(d) / 'calls.txt', Path(d) / 'bin'
+-            bindir.mkdir()
+-            for tool in ('xcrun', 'xcodebuild', 'xcode-select', 'metal', 'metallib'):
+-                (bindir / tool).write_text(STUBS); (bindir / tool).chmod(0o755)
+-            code = ('import sys, json\n'
+-                    f'sys.path[:0] = {[str(TOOLS), str(DM / "games")]!r}\n'
+-                    f'for m in {list(ENTRIES)!r}: __import__(m)\n'
+-                    f'print(json.dumps(sorted(set(sys.modules) & set({sorted(APPLE_ONLY)!r}))))\n')
+-            env = dict(os.environ, PATH=f'{bindir}{os.pathsep}{os.environ["PATH"]}', NX2_APPLE_CALLS=str(calls))
+-            r = subprocess.run([sys.executable, '-I', '-c', code], capture_output=True, text=True, env=env, timeout=300)
++            r, calls = self.run_with_stubs(d, f'for m in {list(ENTRIES)!r}: __import__(m)\n'
++                                              f'print(json.dumps(sorted(set(sys.modules) & set({sorted(APPLE_ONLY)!r}))))\n')
+             if r.returncode != 0 and 'No module named' in r.stderr:
+                 self.skipTest('the Linux chain needs a module that is not installed here: ' + r.stderr.strip().splitlines()[-1])
+             self.assertEqual(r.returncode, 0, r.stderr)
+             self.assertEqual(r.stdout.strip().splitlines()[-1], '[]')
+-            self.assertFalse(calls.exists(), calls.read_text() if calls.exists() else '')
++            self.assertIsNone(calls)
++
++    @unittest.skipUnless(sys.platform.startswith('linux'), 'what native_c.py does on Linux')
++    def test_the_exempt_c_build_runs_no_apple_tool_on_linux(self):
++        for platform, expected in (('linux', None), ('darwin', 'xcode-select -p')):   # the second is the control: on a Mac it does ask for one, and the stubs see it
++            with self.subTest(platform), tempfile.TemporaryDirectory() as d:
++                (Path(d) / 'one.c').write_text('int one(void) { return 1; }\n'); (Path(d) / 'cache').mkdir()
++                r, calls = self.run_with_stubs(d, f'import native_c\nsys.platform = {platform!r}\nlib = native_c.load({str(Path(d) / "one.c")!r}, {str(Path(d) / "cache")!r})\nprint(native_c.command()[0], lib and lib.one())\n')
++                self.assertEqual(r.returncode, 0, r.stderr)
++                if expected: self.assertIn(expected, calls or '')
++                else:
++                    self.assertIsNone(calls)
++                    if shutil.which('cc'): self.assertEqual(r.stdout.split(), ['cc', '1'])
+ 
+ 
+ if __name__ == '__main__':

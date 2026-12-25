@@ -18,7 +18,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  3 files changed, 70 insertions(+), 8 deletions(-)
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 9decbbe..c1a1988 100644
+index 9decbbea0..c1a19882c 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -114,6 +114,26 @@ def lift_function(code, address, ll, entry=None):
@@ -87,7 +87,7 @@ index 9decbbe..c1a1988 100644
          def compile_ll(ll, obj):
              r = subprocess.run(['clang++', '-c', '-O2', '-fPIC', '-Wno-override-module', ll, '-o', obj], capture_output=True, text=True, errors='replace')
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index ec80ba2..a832ea5 100644
+index ec80ba2f4..a832ea52b 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -16,6 +16,8 @@
@@ -188,7 +188,7 @@ index ec80ba2..a832ea5 100644
  #define X(i) st.gpr.x##i.qword = g->x[i];
      X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30)
 diff --git a/dm/tools/tests/test_aot_memory.py b/dm/tools/tests/test_aot_memory.py
-index 92c8b57..fe1d6ac 100644
+index 92c8b5763..fe1d6ac9e 100644
 --- a/dm/tools/tests/test_aot_memory.py
 +++ b/dm/tools/tests/test_aot_memory.py
 @@ -1,7 +1,7 @@

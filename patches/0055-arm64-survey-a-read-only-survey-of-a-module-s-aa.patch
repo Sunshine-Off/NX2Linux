@@ -26,7 +26,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 diff --git a/dm/tools/arm64_survey.py b/dm/tools/arm64_survey.py
 new file mode 100644
-index 0000000..411dbdd
+index 000000000..411dbddd6
 --- /dev/null
 +++ b/dm/tools/arm64_survey.py
 @@ -0,0 +1,118 @@
@@ -150,7 +150,7 @@ index 0000000..411dbdd
 +    except SurveyError as e: sys.exit(f'[RED] {e}')
 diff --git a/dm/tools/tests/arm64_fixture.py b/dm/tools/tests/arm64_fixture.py
 new file mode 100644
-index 0000000..6d5627d
+index 000000000..6d5627ddc
 --- /dev/null
 +++ b/dm/tools/tests/arm64_fixture.py
 @@ -0,0 +1,94 @@
@@ -250,7 +250,7 @@ index 0000000..6d5627d
 +    return bytes(hdr_nso + body), ranges
 diff --git a/dm/tools/tests/test_arm64_survey.py b/dm/tools/tests/test_arm64_survey.py
 new file mode 100644
-index 0000000..c67ec59
+index 000000000..c67ec5923
 --- /dev/null
 +++ b/dm/tools/tests/test_arm64_survey.py
 @@ -0,0 +1,92 @@

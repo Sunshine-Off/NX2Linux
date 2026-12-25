@@ -39,6 +39,10 @@ ENV_TOOLCHAIN = 'NSPB_TOOLCHAIN_JSON'
 ENV_LLVM = 'NSPB_LLVM_DIR'
 ENV_SDK = 'NSPB_IOS_SDK'
 ENV_METAL = 'NSPB_METAL_DIR'
+ENV_SYSTEM32 = 'NSPB_SYSTEM32_DIR'
+
+VCREDIST_DLLS = ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
+VCREDIST_URL = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
 
 # ---------------------------------------------------------------- pinned versions
 
@@ -122,15 +126,28 @@ def git_exe() -> Path | None:
     return Path(found) if found else None
 
 #: The iPhoneOS SDK we pin. `xybp888/iOS-SDKs` is a plain git repository of SDK trees, so a
-#: shallow clone is enough and the commit SHA pins the content. 26.0 is what `dm/ios/project.yml`
-#: targets; 26.5 is accepted too, since a newer SDK still compiles against 26.0.
+#: shallow clone is enough and the commit SHA pins the content. 27.2 matches the upstream
+#: Xcode 27.2 engine headers while targeting the 26.0 deployment floor; 26.x SDKs remain
+#: accepted with the `win/ios/sdk_compat` fallback headers.
 SDK_REPO = 'https://github.com/xybp888/iOS-SDKs'
-SDK_PINNED = 'iPhoneOS26.0.sdk'
-SDK_ACCEPTED = ('iPhoneOS26.0.sdk', 'iPhoneOS26.1.sdk', 'iPhoneOS26.2.sdk', 'iPhoneOS26.3.sdk',
-                'iPhoneOS26.4.sdk', 'iPhoneOS26.4.1.sdk', 'iPhoneOS26.5.sdk')
+SDK_PINNED = 'iPhoneOS27.2.sdk'
+SDK_ACCEPTED = ('iPhoneOS27.2.sdk', 'iPhoneOS27.1.sdk', 'iPhoneOS27.0.sdk',
+                'iPhoneOS26.5.sdk', 'iPhoneOS26.4.1.sdk', 'iPhoneOS26.4.sdk',
+                'iPhoneOS26.3.sdk', 'iPhoneOS26.2.sdk', 'iPhoneOS26.1.sdk',
+                'iPhoneOS26.0.sdk')
 #: Commit of `xybp888/iOS-SDKs` the pinned SDK was read from. Informational: the SDK tree is
 #: verified by its own layout and a caller-supplied hash, not by trusting this number.
-SDK_PINNED_COMMIT = '17eb9152ba9779b27427016472758824a8fcd6a7'
+SDK_PINNED_COMMIT = '4a48e5409f8ea6ac422c44d91b86fa0f8ae010ff'
+#: Single-file release archive from `xybp888/iOS-SDKs/releases`, used before the git route so
+#: mainland networks can fetch the SDK through `GITHUB_MIRRORS` + `rank_by_speed` without
+#: needing PortableGit or a multi-step `git sparse-checkout` over 67k objects.
+SDK_RELEASE_TAG = 'iOS27.2-SDKs'
+SDK_ASSET = {
+    'name': f'{SDK_PINNED}.zip',
+    'url': f'{SDK_REPO}/releases/download/{SDK_RELEASE_TAG}/{SDK_PINNED}.zip',
+    'sha256': '5423a4ea3bf33a215380cd9bab1819df2ddd6a0c522b3afeb0b86647934f4349',
+    'size': 55417972,
+}
 
 #: .NET SDK. `dm/tools/nx_extract` targets net10.0 and the shader translator's runtimeconfig is
 #: net10.0, so 10 is the floor; a newer major (11) can still build a net10.0 project as long as
@@ -163,6 +180,17 @@ PYTHON_ASSET = {
     'sha256': '67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb',
     'size': 26964224,
 }
+#: Official standalone NuGet package (`python.3.12.10.nupkg`, published by the Python Software
+#: Foundation on nuget.org). Unlike the embeddable zip, this archive ships the full standard
+#: library including `Lib/venv` and `Lib/ensurepip` under `tools/` without touching the Windows
+#: Installer (MSI) registry — used as a conflict-free fallback when an existing system Python 3.12
+#: installation causes the WiX Burn installer to exit without writing `TargetDir`.
+PYTHON_NUPKG_ASSET = {
+    'name': f'python.{PYTHON_VERSION}.nupkg',
+    'url': f'https://www.nuget.org/api/v2/package/python/{PYTHON_VERSION}',
+    'sha256': '0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8',
+    'size': 14515433,
+}
 
 #: zstd for Windows, from facebook/zstd's own release (the build's decompression step calls the
 #: CLI). Flat zip: the exe sits one folder down.
@@ -185,7 +213,7 @@ GITHUB_MIRRORS = ('https://ghfast.top/', 'https://gh-proxy.com/')
 def mirror_urls(url: str) -> list[str]:
     """`url` plus the GitHub mirrors that can serve it (empty for non-GitHub URLs)."""
     out = [url]
-    if 'github.com/' in url:
+    if any(host in url for host in ('github.com/', 'raw.githubusercontent.com/')):
         out += [m + url for m in GITHUB_MIRRORS]
     return out
 
@@ -200,6 +228,7 @@ ENV_SDK_SHA = 'NSPB_IOS_SDK_SHA256'
 
 MACHO_MAGIC_64 = 0xFEEDFACF
 MH_EXECUTE = 2
+MH_DYLIB = 6
 CPU_TYPE_ARM64 = 0x0100000C
 PLATFORM_IOS = 2
 
@@ -246,7 +275,7 @@ def no_window() -> dict:
 
 def config_path() -> Path:
     """`toolchain.json` in the app's data folder (shared with the venv location)."""
-    base = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData' / 'Local'))
+    base = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
     return base / 'NS Port Builder' / 'toolchain.json'
 
 
@@ -375,7 +404,9 @@ def ld64_lld() -> Path | None:
             if not sys.platform.startswith('win') and not n.endswith('.exe'):
                 continue
             p = base / n
-            if p.is_file():
+            # not Path.is_file: before Python 3.14 it raises what stat raises, and Windows refuses
+            # stat in some PATH folders (WinError 448 in one an app keeps for itself)
+            if os.path.isfile(p):
                 return p
     return None
 
@@ -422,6 +453,112 @@ def _lld_has_macho(exe: Path) -> bool:
     return b'MachO' in data and b'ld64.lld' in data
 
 
+def _is_wow64_process() -> bool:
+    """Return True only when running as a 32-bit process under Windows WOW64."""
+    if struct.calcsize('P') != 4:
+        return False
+    if os.environ.get('PROCESSOR_ARCHITEW6432'):
+        return True
+    if os.name != 'nt':
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        windll = getattr(ctypes, 'windll', None)
+        if windll is None:
+            return False
+        kernel32 = windll.kernel32
+        get_current_process = kernel32.GetCurrentProcess
+        get_current_process.argtypes = []
+        get_current_process.restype = wintypes.HANDLE
+        is_wow64_process = kernel32.IsWow64Process
+        is_wow64_process.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+        is_wow64_process.restype = wintypes.BOOL
+        is_wow64 = wintypes.BOOL(False)
+        if is_wow64_process(get_current_process(), ctypes.byref(is_wow64)):
+            return bool(is_wow64.value)
+    except (AttributeError, OSError):
+        return False
+    return False
+
+
+def win_system32_dir() -> Path | None:
+    """Return the Windows 64-bit System32 directory when running on Windows or overridden."""
+    if override := os.environ.get(ENV_SYSTEM32):
+        return Path(override)
+    if os.name != 'nt':
+        return None
+    windir = Path(os.environ.get('SystemRoot') or os.environ.get('WINDIR') or r'C:\Windows')
+    if _is_wow64_process():
+        sysnative = windir / 'Sysnative'
+        if sysnative.is_dir():
+            return sysnative
+    return windir / 'System32'
+
+
+def missing_vc_runtime_dlls(sys32: Path | None = None) -> list[str]:
+    """Return the missing Microsoft Visual C++ 2015-2022 (x64) runtime DLLs."""
+    target = sys32 if sys32 is not None else win_system32_dir()
+    if target is None or not target.is_dir():
+        return []
+    try:
+        present = {p.name.lower() for p in target.iterdir()}
+        return [dll for dll in VCREDIST_DLLS if dll.lower() not in present]
+    except OSError:
+        return [dll for dll in VCREDIST_DLLS if not (target / dll).is_file()]
+
+
+def probe_vcredist() -> Probe | None:
+    """Check whether Visual C++ 2015-2022 Redistributable (x64) runtime DLLs exist."""
+    sys32 = win_system32_dir()
+    if sys32 is None:
+        return None
+    missing = missing_vc_runtime_dlls(sys32)
+    if not missing:
+        return Probe(
+            'vcredist',
+            'Visual C++ Redistributable (x64)',
+            'ok',
+            str(sys32),
+            path=str(sys32),
+            pinned='2015-2022 x64',
+        )
+    return Probe(
+        'vcredist',
+        'Visual C++ Redistributable (x64)',
+        'missing',
+        f'missing {", ".join(missing)} in {sys32} — install Microsoft Visual C++ 2015-2022 Redistributable (x64): {VCREDIST_URL}',
+        hint=VCREDIST_URL,
+        pinned='2015-2022 x64',
+    )
+
+
+def explain_process_exit(returncode: int, exe: Path | str = '') -> str:
+    """Translate common Windows NTSTATUS process exit codes into actionable root-cause hints."""
+    u32 = returncode & 0xFFFFFFFF
+    tool = Path(exe).name if exe else 'tool'
+    if u32 == 0xC0000135:
+        missing = missing_vc_runtime_dlls()
+        if missing:
+            return (
+                f'{tool} exited with 0xC0000135 (DLL not found): missing {", ".join(missing)} — '
+                f'install Microsoft Visual C++ 2015-2022 Redistributable (x64) ({VCREDIST_URL})'
+            )
+        return (
+            f'{tool} exited with 0xC0000135 (a required DLL is missing; '
+            f'install Microsoft Visual C++ 2015-2022 Redistributable x64: {VCREDIST_URL})'
+        )
+    if u32 == 0xC000007B:
+        return (
+            f'{tool} exited with 0xC000007B (32-bit/64-bit DLL mismatch; '
+            f'repair Microsoft Visual C++ 2015-2022 Redistributable x64: {VCREDIST_URL})'
+        )
+    if u32 == 0xC0000142:
+        return f'{tool} exited with 0xC0000142 (DLL initialization failed)'
+    return ''
+
+
 def llvm_version(clang: Path) -> tuple[str, str]:
     """clang's version line and, when it could not be read, why — (version, diagnostics).
 
@@ -437,8 +574,10 @@ def llvm_version(clang: Path) -> tuple[str, str]:
     except (OSError, subprocess.SubprocessError) as e:
         return '', f'--version cannot start: {e}'
     if r.returncode != 0:
-        return '', (f'--version exit {r.returncode} (0x{r.returncode & 0xFFFFFFFF:08x}), '
-                    f'output: {(r.stderr or r.stdout or "(empty)")[:200]}')
+        hint = explain_process_exit(r.returncode, clang)
+        base = (f'--version exit {r.returncode} (0x{r.returncode & 0xFFFFFFFF:08x}), '
+                f'output: {(r.stderr or r.stdout or "(empty)")[:200]}')
+        return '', f'{hint} ({base})' if hint else base
     # `r.stdout` is None when capture came back empty — `text=True` with no output, or a
     # redirected stdout on Windows. `re.search` then raises TypeError, which used to take the
     # whole dependency check down (the report: "dependency check failed: TypeError: expected
@@ -471,6 +610,9 @@ def clang_compiles(clang: Path) -> tuple[bool, str]:
         except OSError as e:
             return False, f'cannot run {clang}: {e}'
         if r.returncode != 0:
+            hint = explain_process_exit(r.returncode, clang)
+            if hint:
+                return False, hint
             tail = ((r.stderr or r.stdout or '').strip().splitlines() or ['(no output)'])[-1]
             return False, f'compile exit {r.returncode} (0x{r.returncode & 0xFFFFFFFF:08x}): {tail[:200]}'
         try:
@@ -492,18 +634,52 @@ def python_dir() -> Path | None:
     git: a machine with no system Python is exactly the machine that ran the in-app installer,
     and after installing, the interpreter has to be found again without the user editing PATH.
     """
-    for root in (tools_dir() / f'python-{PYTHON_VERSION}',
-                 bundled_tools_dir() / f'python-{PYTHON_VERSION}'):
+    cands: list[Path] = [
+        tools_dir() / f'python-{PYTHON_VERSION}',
+        bundled_tools_dir() / f'python-{PYTHON_VERSION}',
+    ]
+    if cfg := setting('python_dir'):
+        p = Path(cfg)
+        cands.insert(0, p.parent if p.name.lower() == 'python.exe' else p)
+    for root in cands:
         exe = root / 'python.exe'
         if exe.is_file() and _runs_quiet(exe):
             return root
     return None
 
 
+def _clean_python_env() -> dict[str, str]:
+    """Environment for probing an external `python.exe` from a frozen PyInstaller process."""
+    env = dict(os.environ)
+    meipass = getattr(sys, '_MEIPASS', None) or env.get('_MEIPASS') or env.get('_MEIPASS2')
+    is_frozen = bool(getattr(sys, 'frozen', False) or meipass)
+    env.pop('_MEIPASS', None)
+    env.pop('_MEIPASS2', None)
+    env.pop('VIRTUAL_ENV', None)
+    env.pop('PYTHONSTARTUP', None)
+    env.pop('PIP_USER', None)
+    env.pop('PIP_TARGET', None)
+    env.pop('PIP_REQUIRE_VIRTUALENV', None)
+    if is_frozen:
+        env.pop('PYTHONHOME', None)
+    if meipass and 'PYTHONPATH' in env:
+        meipass_norm = os.path.normcase(os.path.normpath(meipass))
+        sep = ';' if (sys.platform.startswith('win') or ';' in env['PYTHONPATH']) else ':'
+        kept = [
+            d for d in env['PYTHONPATH'].split(sep)
+            if d and os.path.normcase(os.path.normpath(d)) != meipass_norm
+        ]
+        if kept:
+            env['PYTHONPATH'] = sep.join(kept)
+        else:
+            env.pop('PYTHONPATH', None)
+    return env
+
+
 def _runs_quiet(exe: Path) -> bool:
     try:
         r = subprocess.run([str(exe), '-c', 'print(1)'], capture_output=True, text=True,
-                           timeout=60, **no_window())
+                           timeout=60, env=_clean_python_env(), **no_window())
     except (OSError, subprocess.SubprocessError):
         return False
     return r.returncode == 0 and (r.stdout or '').strip() == '1'
@@ -552,6 +728,80 @@ def dotnet_sdks(root: Path) -> list[str]:
         if m:
             out.append(m.group(0))
     return sorted(out, key=lambda v: tuple(int(x) for x in v.split('.')), reverse=True)
+
+
+def csc_tool_args() -> list[str]:
+    """MSBuild arguments that run Roslyn as `dotnet csc.dll`, or [] when the SDK's own compiler works.
+
+    Windows 11 build 22000 has incomplete user-mode CET, and .NET 10's coreclr fails fast in every
+    apphost it marks CET-compatible: "Your Windows doesn't fully support CET", exit 0x80131506. The SDK's
+    `csc.exe` is such an apphost, so `dotnet publish` / `dotnet build` die in
+    Microsoft.CSharp.Core.targets before compiling one file — which is how the shader translator's
+    on-demand publish (shim.py `_dmsh_xlate_dll`) failed, and `tool_lock.check_tools()` then
+    reported "the translator does not run" and stopped the whole shader build. The `dotnet` host
+    is not marked, and `dotnet csc.dll` is the same compiler: measured on SDK 10.0.403,
+    `csc.exe -?` exits 0x80131506 with that message while `dotnet csc.dll -?` exits 0 and prints its version.
+
+    CscToolExe / CscToolPath are MSBuild's own knobs (Microsoft.CSharp.Core.targets), so neither
+    the SDK nor the engine is modified; UseSharedCompilation=false keeps MSBuild off
+    VBCSCompiler.exe, another marked apphost. Only the CET message enables this: a compiler that
+    fails for any other reason is left to fail visibly rather than papered over.
+
+    The probe's answer is cached in tools_dir() keyed on the compiler's path and stamp, so a
+    healthy machine pays one `csc.exe -?` and then nothing.
+    """
+    root = dotnet_dir()
+    if root is None:
+        return []
+    sdks = dotnet_sdks(root)
+    if not sdks:
+        return []
+    bincore = root / 'sdk' / sdks[0] / 'Roslyn' / 'bincore'
+    apphost, dll = bincore / 'csc.exe', bincore / 'csc.dll'
+    if not (apphost.is_file() and dll.is_file()):
+        return []
+    st = apphost.stat()
+    # 'v1': bump when the probe below changes, so a cached answer from an older probe is not reused
+    key = hashlib.sha256(f'v1\0{apphost}\0{st.st_mtime_ns}\0{st.st_size}'.encode()).hexdigest()[:16]
+    cache = tools_dir() / f'csc-cet-{key}.json'
+    needed = None
+    try:
+        needed = json.loads(cache.read_text(encoding='utf-8')).get('needed')
+    except (OSError, ValueError, AttributeError):
+        pass
+    if not isinstance(needed, bool):
+        # DOTNET_ROOT as shim.build_env sets it for the real build: without it the apphost looks
+        # in C:\Program Files\dotnet and fails with "You must install or update .NET", a different
+        # error that would hide the CET one this probe is looking for.
+        env = {**os.environ, 'DOTNET_ROOT': str(root), 'DOTNET_ROOT_X64': str(root)}
+        try:
+            r = subprocess.run([str(apphost), '-?'], capture_output=True, text=True,
+                               timeout=120, env=env, **no_window())
+        except (OSError, subprocess.SubprocessError):
+            return []
+        needed = r.returncode != 0 and 'CET' in ((r.stdout or '') + (r.stderr or ''))
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({'needed': needed, 'csc': str(apphost)}), encoding='utf-8')
+        except OSError:
+            pass   # a read-only tools folder must not stop the build; the probe just repeats
+    if not needed:
+        return []
+    wrap = tools_dir() / 'csc-wrap'
+    body = ('@echo off\r\n'
+            'rem Generated by nspb_qt.win.toolchain.csc_tool_args: this Windows build has incomplete\r\n'
+            'rem CET, so the SDK\'s csc.exe apphost cannot start. Run the same compiler through the\r\n'
+            'rem unmarked dotnet host. See that function for the measurement.\r\n'
+            f'"{root / "dotnet.exe"}" "{dll}" %*\r\n')
+    cmd = wrap / 'csc.cmd'
+    data = body.encode('utf-8')
+    try:
+        if not cmd.is_file() or cmd.read_bytes() != data:   # as shim._write_if_changed
+            wrap.mkdir(parents=True, exist_ok=True)
+            cmd.write_bytes(data)
+    except OSError:
+        return []
+    return ['-p:UseSharedCompilation=false', '-p:CscToolExe=csc.cmd', f'-p:CscToolPath={wrap}']
 
 
 def probe_dotnet() -> Probe:
@@ -615,15 +865,301 @@ def sdk_cache_dir() -> Path:
     return base / 'NS Port Builder' / 'sdks'
 
 
+def _is_symlink_stub_bytes(raw: bytes) -> str | None:
+    """Return the relative target string if `raw` looks like a git symlink stub, else None."""
+    if not (1 <= len(raw) <= 256) or raw.startswith(b'--- !tapi-tbd'):
+        return None
+    if any(b in raw for b in (b'\n', b'\r', b'\x00', b' ', b'\t', b';', b'{', b'}', b'#', b':')):
+        return None
+    try:
+        target = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    if not target or ':' in target or target in ('.', '..') or target.startswith(('/', '\\')):
+        return None
+    return target
+
+
+def repair_tbd_stubs(
+    sdk: Path | str,
+    log=None,
+    *,
+    quota=None,
+    max_bytes: int | None = None,
+    bytes_used: int = 0,
+    max_entries: int | None = None,
+    entries_used: int = 0,
+    error_cls: type[Exception] | None = None,
+) -> int:
+    """Fix git symlink text stubs (`.tbd`, `.h`, framework dirs) in a Windows SDK checkout.
+
+    An SDK checked out on Windows without `core.symlinks=true` (or before `materialize_symlinks`
+    used `toolchain.git_exe()`) leaves every symlink as a small one-line text file naming its
+    relative target (`libSystem.tbd` → `libSystem.B.tbd`, `usr/include/pthread.h` →
+    `pthread/pthread.h`, `IOKit.framework/Versions/Current` → `A`). Running up to 4 passes
+    resolves chained symlinks (`libm.tbd` → `libSystem.tbd` → `libSystem.B.tbd` and
+    `Headers` → `Versions/Current/Headers`) without needing git or `.git`.
+    """
+    sdk_abs = Path(os.path.abspath(os.fspath(sdk)))
+    sdk_root = sdk_abs.resolve()
+    exc_type = error_cls or ValueError
+
+    def _charge(added_entries: int, added_bytes: int) -> None:
+        nonlocal entries_used, bytes_used
+        if quota is not None:
+            quota.charge(
+                added_entries,
+                added_bytes,
+                label='text-stub materialization',
+                error_cls=exc_type,
+            )
+            return
+        entries_used += added_entries
+        bytes_used += added_bytes
+        if max_entries is not None and entries_used > max_entries:
+            raise exc_type(
+                f'text-stub materialization exceeds entry limit ({entries_used} > {max_entries})'
+            )
+        if max_bytes is not None and bytes_used > max_bytes:
+            raise exc_type(
+                f'text-stub materialization exceeds unpacked size limit ({bytes_used} > {max_bytes} bytes)'
+            )
+
+    fixed = 0
+    for _pass in range(4):
+        round_fixed = 0
+        for p in sorted(sdk_root.rglob('*')):
+            try:
+                if p.is_symlink() or not p.is_file():
+                    continue
+                st = p.stat()
+                if not (1 <= st.st_size <= 256):
+                    continue
+                target = _is_symlink_stub_bytes(p.read_bytes())
+                if not target:
+                    continue
+                cand = p.parent / target.replace('\\', '/')
+                cand_abs = Path(os.path.abspath(os.fspath(cand)))
+                if cand_abs == sdk_root or not cand_abs.is_relative_to(sdk_root):
+                    continue
+                real = cand_abs.resolve()
+                p_real = p.resolve()
+                if real == p_real or real == sdk_root or not real.is_relative_to(sdk_root):
+                    continue
+                if real.is_dir():
+                    if p_real.is_relative_to(real) or real.is_relative_to(p_real):
+                        if error_cls is not None:
+                            raise exc_type(f'recursive directory text stub: {p.relative_to(sdk_root)} -> {target!r}')
+                        continue
+                    items = sorted(real.rglob('*'))
+                    p.unlink()
+                    p.mkdir(parents=True, exist_ok=True)
+                    for item in items:
+                        rel_item = item.relative_to(real)
+                        dst_item = p / rel_item
+                        if item.is_dir():
+                            _charge(1, 0)
+                            dst_item.mkdir(parents=True, exist_ok=True)
+                        elif item.is_file():
+                            fsize = max(0, item.stat().st_size)
+                            _charge(1, fsize)
+                            dst_item.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(str(item), str(dst_item))
+                    round_fixed += 1
+                    fixed += 1
+                    if log:
+                        log(f'repaired dir {p.relative_to(sdk_root)} ← {target}')
+                elif real.is_file():
+                    real_bytes = real.read_bytes()
+                    if _is_symlink_stub_bytes(real_bytes) is not None:
+                        continue  # target is itself an unexpanded stub; next pass will resolve it
+                    if p.suffix == '.tbd' and real_bytes[:13] != b'--- !tapi-tbd':
+                        continue
+                    _charge(0, max(0, len(real_bytes) - st.st_size))
+                    p.write_bytes(real_bytes)
+                    round_fixed += 1
+                    fixed += 1
+                    if log:
+                        log(f'repaired {p.name} ← {target}')
+            except OSError:
+                continue
+        if not round_fixed:
+            break
+    return fixed
+
+
+_TBD_REPAIRED = False
+
+
+def _is_windows() -> bool:
+    return os.name == 'nt'
+
+
+def _is_spaceless_ascii(path: os.PathLike | str) -> bool:
+    s = os.fspath(path)
+    return bool(s) and s.isascii() and ' ' not in s
+
+
+def _win_short_path_dir(path: Path) -> Path | None:
+    """Return the Windows 8.3 short path when it is an existing space-free ASCII directory."""
+    raw = os.fspath(path)
+    path_cls = type(path)
+    try:
+        import ctypes
+
+        windll = getattr(ctypes, 'windll', None)
+        if windll is None:
+            return None
+        kernel32 = windll.kernel32
+        buf_len = kernel32.GetShortPathNameW(raw, None, 0)
+        if buf_len <= 0:
+            return None
+        buf = ctypes.create_unicode_buffer(buf_len)
+        got = kernel32.GetShortPathNameW(raw, buf, buf_len)
+        if 0 < got < buf_len and buf.value:
+            cand = path_cls(buf.value)
+            if _is_spaceless_ascii(cand) and cand.is_dir():
+                return cand
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def _sdk_junction_name(sdk: Path) -> str:
+    """Build a deterministic space-free ASCII folder name ending in `.sdk`."""
+    target_real = os.path.normcase(os.path.realpath(os.fspath(sdk)))
+    digest = hashlib.sha256(target_real.encode('utf-8', 'surrogateescape')).hexdigest()[:12]
+    raw_name = sdk.name
+    stem = raw_name[:-4] if raw_name.lower().endswith('.sdk') else raw_name
+    safe_stem = re.sub(r'[^A-Za-z0-9._-]+', '_', stem).strip('._-') or 'iPhoneOS'
+    safe_stem = safe_stem[:40]
+    return f'{digest}-{safe_stem}.sdk'
+
+
+def _spaceless_sdk_link_bases(path_cls: type[Path] = Path) -> list[Path]:
+    """Candidate persistent parent folders for space-free ASCII SDK junctions on Windows."""
+    raw_bases: list[str] = [tempfile.gettempdir()]
+    if _is_windows() or 'PUBLIC' in os.environ:
+        pub = os.environ.get('PUBLIC', r'C:\Users\Public' if _is_windows() else '')
+        if pub:
+            sep = '\\' if ('\\' in pub or (len(pub) >= 2 and pub[1] == ':')) else '/'
+            raw_bases.append(pub.rstrip('\\/') + sep + 'Temp')
+        prog_data = os.environ.get('ProgramData', '')
+        if prog_data:
+            raw_bases.append(prog_data)
+        if os.sep == '\\':
+            raw_bases += [r'C:\Windows\Temp', r'C:\Temp']
+
+    seen: set[str] = set()
+    out: list[Path] = []
+    for base in raw_bases:
+        if not base:
+            continue
+        if os.sep == '/' and not base.startswith('/'):
+            continue
+        cand = path_cls(base)
+        if not _is_spaceless_ascii(cand):
+            short_base = _win_short_path_dir(cand)
+            if short_base is None:
+                continue
+            cand = short_base
+        key = os.path.normcase(os.fspath(cand))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cand / 'nspb-sdk-links')
+    return out
+
+
+def _junction_points_to(link: Path, target_real: str) -> bool:
+    try:
+        if not link.is_dir():
+            return False
+        return os.path.normcase(os.path.realpath(os.fspath(link))) == target_real
+    except OSError:
+        return False
+
+
+def _remove_junction_only(link: Path) -> bool:
+    """Remove a directory junction or symlink entry without ever recursing into its target."""
+    for fn in (os.rmdir, os.unlink):
+        try:
+            fn(link)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            continue
+    return not os.path.lexists(link)
+
+
+def spaceless_sdk_path(sdk: Path) -> Path:
+    """Return a space-free pure-ASCII path to `sdk` on Windows, falling back safely to `sdk`.
+
+    Windows installs the SDK under `%LOCALAPPDATA%\\NS Port Builder\\sdks\\iPhoneOS*.sdk`, which
+    always contains spaces and may also include non-ASCII username segments. Upstream scripts
+    passing `xcrun --show-sdk-path` into `metal.exe`, `clang.exe`, or `ld64.lld` can break on
+    those characters. Prefer a zero-side-effect 8.3 short path first, then a persistent NTFS
+    directory junction under a space-free ASCII folder, and fall back to `sdk` if neither works.
+    """
+    sdk = sdk if isinstance(sdk, Path) else Path(sdk)
+    if _is_spaceless_ascii(sdk) or not _is_windows():
+        return sdk
+
+    short = _win_short_path_dir(sdk)
+    if short is not None:
+        return short
+
+    path_cls = type(sdk)
+    target_real = os.path.normcase(os.path.realpath(os.fspath(sdk)))
+    link_name = _sdk_junction_name(sdk)
+    for links_dir in _spaceless_sdk_link_bases(path_cls):
+        if not _is_spaceless_ascii(links_dir):
+            continue
+        try:
+            os.makedirs(links_dir, exist_ok=True)
+        except OSError:
+            continue
+        link = links_dir / link_name
+        if not _is_spaceless_ascii(link):
+            continue
+        for _attempt in range(2):
+            if os.path.lexists(link):
+                if _junction_points_to(link, target_real):
+                    return link
+                if not _remove_junction_only(link):
+                    break
+            try:
+                subprocess.run(
+                    ['cmd', '/c', 'mklink', '/J', str(link), str(sdk)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    **no_window(),
+                )
+            except (OSError, subprocess.SubprocessError):
+                break
+            if _junction_points_to(link, target_real):
+                return link
+    return sdk
+
+
 def ios_sdk() -> Path | None:
     """The `iPhoneOS<ver>.sdk` folder: a directory with `SDKSettings.json` and stub libraries.
 
     Accepting only a folder that looks like an SDK keeps a stale or half-extracted download from
     being reported as `ok` and then failing deep inside the build.
     """
+    global _TBD_REPAIRED
     for p in _sdk_candidates():
         if is_sdk_dir(p):
-            return p
+            if not _TBD_REPAIRED:
+                _TBD_REPAIRED = True
+                try:      # a cached SDK from a pre-fix git route carries text stubs; fix once
+                    repair_tbd_stubs(p)
+                except OSError:
+                    pass
+            return spaceless_sdk_path(p)
     return None
 
 
@@ -642,6 +1178,40 @@ def is_sdk_dir(p: os.PathLike | str) -> bool:
         return any((fw / n).exists() for n in ('UIKit.framework', 'Foundation.framework'))
     except OSError:
         return False
+
+
+def resolve_sdk_dir(p: os.PathLike | str | None) -> Path | None:
+    """Resolve a user-chosen file (`SDKSettings.json`) or folder (`iPhoneOS*.sdk` or its parent)
+    to the actual `iPhoneOS*.sdk` directory, or None if no valid SDK is there."""
+    if not p:
+        return None
+    cand = Path(p)
+    try:
+        if not cand.exists():
+            return None
+        if cand.is_file():
+            cur = cand.parent
+            for _ in range(6):
+                if is_sdk_dir(cur):
+                    return cur
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+            return None
+        if is_sdk_dir(cand):
+            return cand
+        for sub in sorted(cand.glob('iPhoneOS*.sdk'), reverse=True):
+            if is_sdk_dir(sub):
+                return sub
+        for sub in sorted((x for x in cand.iterdir() if x.is_dir()), reverse=True):
+            if is_sdk_dir(sub):
+                return sub
+            for nested in sorted(sub.glob('iPhoneOS*.sdk'), reverse=True):
+                if is_sdk_dir(nested):
+                    return nested
+    except OSError:
+        return None
+    return None
 
 
 def sdk_version(sdk: Path) -> tuple[str, str]:
@@ -710,35 +1280,78 @@ def sdk_tree_digest(sdk: Path, limit: int = 4_000_000) -> str:
 
 # ---------------------------------------------------------------- Metal
 
+def resolve_metal_dir(p: os.PathLike | str | None) -> Path | None:
+    """Resolve a user-chosen file (`metal.exe`, `metallib.exe`) or folder (`Metal Developer Tools`,
+    its `bin/` or `ios/` subfolder, or a wrapper folder) to the Metal Developer Tools root."""
+    if not p:
+        return None
+    cand = Path(p)
+    try:
+        if not cand.exists():
+            return None
+        if cand.is_file():
+            # User picked `metal.exe` or `metallib.exe` (or another binary beside `metal.exe`)
+            # inside the file dialog. Step up from the directory holding `metal.exe`.
+            cand = cand.parent
+        if not cand.is_dir():
+            return None
+        # User picked `<root>/ios` or `<root>/macos` (must check before `<cand>/bin/metal.exe`,
+        # because `<root>/ios` also has `bin/metal.exe` inside it)
+        if cand.name.lower() in ('ios', 'macos'):
+            parent = cand.parent
+            if (parent / 'ios' / 'bin' / 'metal.exe').is_file() or (parent / 'bin' / 'metal.exe').is_file():
+                return parent
+        # Standard root: `<root>/bin/metal.exe` (5.x/6.x) or `<root>/ios/bin/metal.exe` (4.x)
+        if (cand / 'bin' / 'metal.exe').is_file() or (cand / 'ios' / 'bin' / 'metal.exe').is_file():
+            return cand
+        # User picked `<root>/bin` or `<root>/ios/bin` (or a flat folder holding `metal.exe`)
+        if (cand / 'metal.exe').is_file():
+            if cand.name.lower() == 'bin':
+                up = cand.parent
+                if up.name.lower() in ('ios', 'macos'):
+                    return up.parent
+                return up
+            return cand
+        # User picked an outer wrapper folder one level above the unpacked root
+        for sub in sorted((x for x in cand.iterdir() if x.is_dir()), reverse=True):
+            if (sub / 'bin' / 'metal.exe').is_file() or (sub / 'ios' / 'bin' / 'metal.exe').is_file():
+                return sub
+    except OSError:
+        return None
+    return None
+
+
 def metal_dir() -> Path | None:
     """Metal Developer Tools for Windows root (it holds `bin/metal.exe`, or `ios/` + `macos/`)."""
-    cands: list[Path | str | None] = [setting('metal_dir'), os.environ.get(ENV_METAL)]
+    configured = [setting('metal_dir'), os.environ.get(ENV_METAL)]
+    cands: list[Path | str | None] = list(configured)
+    cands.append(tools_dir() / 'metal-developer-tools')
+    cands.append(bundled_tools_dir() / 'metal-developer-tools')
     for base in (os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)')):
         if base:
             cands += sorted(glob.glob(os.path.join(base, 'Metal Developer Tools*')), reverse=True)
-    root = _first_existing(cands)
-    if root is None:
-        return None
-    # 4.x shipped one toolchain per OS in ios/ and macos/; 5.x and 6.x ship one bin/ for every
-    # target. Point at whichever folder actually holds metal.exe.
-    if (root / 'bin' / 'metal.exe').is_file() or (root / 'ios' / 'bin' / 'metal.exe').is_file():
-        return root
-    return root
+    for c in cands:
+        resolved = resolve_metal_dir(c)
+        if resolved is not None:
+            return resolved
+    # Fall back to the first existing configured folder so `check_all` can report
+    # `not found under <mroot>` when a user-configured path holds no `metal.exe`.
+    return _first_existing(configured)
 
 
 def metal_tool(name: str, sdk: str = 'iphoneos') -> Path | None:
     """`metal.exe` / `metallib.exe` for one SDK family.
 
-    `metal-tt` is deliberately **not** looked up: the Windows tools do not ship it, so the
-    pipeline's offline pipeline archive (`pso_offline.py`) cannot run here. `metal_tool` returning
-    None for it is what makes `driver.py` switch that step off with a clear message.
+    `metal-tt` is looked up like any other tool: some Windows Metal builds ship it (32023.850
+    has `bin/metal-tt.exe`), older ones do not. When it is absent this returns None, which is
+    what makes the caller switch the offline pipeline archive (`pso_offline.py`) off.
     """
     root = metal_dir()
     if root is None:
         return None
     sub = 'ios' if sdk.startswith('iphone') else 'macos'
     pats = (f'{sub}/bin/{name}.exe', f'{sub}/**/bin/{name}.exe', f'**/{sub}/**/{name}.exe',
-            f'bin/{name}.exe', f'**/bin/{name}.exe')
+            f'bin/{name}.exe', f'**/bin/{name}.exe', f'{name}.exe')
     for pat in pats:
         hits = sorted(glob.glob(str(root / pat), recursive=True))
         if hits:
@@ -778,6 +1391,26 @@ def find_exe(name: str) -> Path | None:
     own = tools_dir() / f'zstd-{ZSTD_VERSION}' / f'{name}.exe'
     if name == 'zstd' and own.is_file():
         return own
+    if name in ('spirv-cross', 'glslangValidator'):
+        env_key = 'NSPB_SPIRV_CROSS' if name == 'spirv-cross' else 'NSPB_GLSLANG_VALIDATOR'
+        if env_bin := os.environ.get(env_key):
+            p = Path(env_bin)
+            if p.is_file():
+                return p
+        here = Path(__file__).resolve()
+        roots = [os.environ.get('NSPB_REPO')]
+        for anc in here.parents:
+            roots.append(str(anc / 'engine'))
+        try:
+            from .. import engine as _eng
+            roots.extend((_eng.bundled_engine(), _eng.engine_root(str(here.parents[3]))))
+        except Exception:
+            pass
+        for r in roots:
+            if r:
+                p = Path(r) / 'dm' / 'gfx' / 'tools' / 'spirv_cross_bin' / f'{name}.exe'
+                if p.is_file():
+                    return p
     for cand in (f'{name}.exe', name):
         if w := shutil.which(cand):
             return Path(w)
@@ -852,8 +1485,11 @@ def probe_compile(sdk: Path, clang: Path | None = None) -> tuple[bool, str]:
         except OSError as e:
             return False, f'cannot run {clang}: {e}'
         if r.returncode != 0:
+            hint = explain_process_exit(r.returncode, clang)
+            if hint:
+                return False, hint
             tail = ((r.stderr or r.stdout or '').strip().splitlines() or ['no output'])[-1]
-            return False, f'clang refused the probe: {tail[:300]}'
+            return False, f'clang refused the probe (exit {r.returncode}, 0x{r.returncode & 0xFFFFFFFF:08x}): {tail[:300]}'
         try:
             head = o.read_bytes()[:32]
         except OSError as e:
@@ -892,16 +1528,24 @@ def ascii_temp_dir(prefix: str = 'nspb-'):
         except UnicodeEncodeError:
             return False
     candidates = [tempfile.gettempdir()]
-    if os.name == 'nt':
-        candidates += [os.environ.get('PUBLIC', r'C:\Users\Public') + r'\Temp', r'C:\Windows\Temp', 'C:\\Temp']
-    for base in candidates:
-        if not base or not ok(base):
-            continue
-        try:
-            os.makedirs(base, exist_ok=True)
-            return _tf.TemporaryDirectory(prefix=prefix, dir=base)
-        except OSError:
-            continue
+    if os.name == 'nt' or 'PUBLIC' in os.environ:
+        pub = os.environ.get('PUBLIC', r'C:\Users\Public' if os.name == 'nt' else '')
+        if pub:
+            sep = '\\' if ('\\' in pub or (len(pub) >= 2 and pub[1] == ':')) else '/'
+            candidates.append(pub.rstrip('\\/') + sep + 'Temp')
+        if os.sep == '\\':
+            candidates += [r'C:\Windows\Temp', r'C:\Temp']
+    for allow_space in (False, True):
+        for base in candidates:
+            if not base or not ok(base) or (not allow_space and ' ' in base):
+                continue
+            if os.sep == '/' and not base.startswith('/'):
+                continue
+            try:
+                os.makedirs(base, exist_ok=True)
+                return _tf.TemporaryDirectory(prefix=prefix, dir=base)
+            except OSError:
+                continue
     # Nothing ASCII is writable: fall back to the default (created first — the caller may be on a
     # system where gettempdir() names a folder that does not exist yet) and let the tool say what
     # it says.
@@ -926,9 +1570,13 @@ def probe_metal(sdk: Path) -> tuple[bool, str]:
         a = Path(td) / 'probe.air'
         lib = Path(td) / 'probe.metallib'
         m.write_text(src, encoding='utf-8')
-        tgt = f'air64-apple-ios{sdk_major(sdk_version(sdk)[0]) or IOS_DEPLOYMENT.split(".")[0]}.0'
-        for cmd, what in (([str(metal), '-target', tgt, '-c', str(m), '-o', str(a)], 'metal'),
-                          ([str(metallib), str(a), '-o', str(lib)], 'metallib')):
+        dep_maj = int(IOS_DEPLOYMENT.split('.')[0])
+        maj = min(sdk_major(sdk_version(sdk)[0]) or dep_maj, dep_maj)
+        tgt = f'air64-apple-ios{maj}.0'
+        for cmd, what in (
+            ([str(metal), '-target', tgt, '-fmetal-math-mode=relaxed', '-fpreserve-invariance', '-fwrapv', '-c', str(m), '-o', str(a)], 'metal'),
+            ([str(metallib), str(a), '-o', str(lib)], 'metallib'),
+        ):
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
                                    cwd=td, **no_window())
@@ -937,8 +1585,17 @@ def probe_metal(sdk: Path) -> tuple[bool, str]:
             except OSError as e:
                 return False, f'cannot run {cmd[0]}: {e}'
             if r.returncode != 0:
-                tail = ((r.stderr or r.stdout or '').strip().splitlines() or ['no output'])[-1]
-                return False, f'{what} failed: {tail[:300]}'
+                if hint := explain_process_exit(r.returncode, cmd[0]):
+                    return False, f'{what} failed: {hint}'
+                out_text = (r.stderr or '') + '\n' + (r.stdout or '')
+                tail = (out_text.strip().splitlines() or ['no output'])[-1]
+                if re.search(r'unknown argument|unsupported option|invalid value .* in .*-target', out_text, re.I):
+                    return (
+                        False,
+                        f'{what} failed ({tail[:220]}): installed Metal Developer Tools for Windows is too old — '
+                        f'install Metal Developer Tools {METAL_TOOLS_VERSION} ({METAL_TOOLS_URL})',
+                    )
+                return False, f'{what} failed (exit {r.returncode}, 0x{r.returncode & 0xFFFFFFFF:08x}): {tail[:260]}'
         if not lib.is_file() or lib.stat().st_size == 0:
             return False, 'metallib wrote no output (empty library)'
         return True, f'{lib.stat().st_size} byte metallib for {tgt}'
@@ -991,8 +1648,11 @@ def probe_link(sdk: Path, t=None) -> tuple[bool, str]:
     # Step 0: run the linker by itself. A silent clang failure (the report: exit 1, no output on
     # either stream) cannot say whether the linker is broken or clang's drive of it is, and the
     # two have different fixes. lld --version is the smallest probe that separates them.
-    v = subprocess.run([str(lld), '--version'], capture_output=True, text=True, timeout=60,
-                       **no_window())
+    try:
+        v = subprocess.run([str(lld), '--version'], capture_output=True, text=True, timeout=60,
+                           **no_window())
+    except OSError as e:
+        return False, f'cannot run {lld.name}: {e}'
     lld_self = (v.stdout or v.stderr or '').strip().splitlines()
     lld_line = lld_self[0] if lld_self else f'exit {v.returncode}, no output'
     if v.returncode != 0:
@@ -1108,6 +1768,8 @@ def check_all(deep: bool = False, t=None) -> list[Probe]:
 
     # ---- .NET (the extractor and the shader translator both target net10.0)
     out.append(probe_dotnet())
+    if vc := probe_vcredist():
+        out.append(vc)
 
     # ---- LLVM. The verdict is the compile probe (clang_compiles), not --version: the report's
     # machine compiles fine and its --version exits non-zero silently, so a version-only check
@@ -1128,7 +1790,7 @@ def check_all(deep: bool = False, t=None) -> list[Probe]:
         if ver:
             out.append(Probe('llvm', 'LLVM (clang)', 'ok', str(clang), path=str(root), version=ver,
                              pinned=LLVM_MINGW_LLVM))
-        elif llvm_compile:
+        elif llvm_compile is not None and llvm_compile[0]:
             # the compiler works; only its self-report does not. Green, with the oddity said out
             # loud — a toolchain the build can use must not read as broken.
             out.append(Probe('llvm', 'LLVM (clang)', 'ok',
@@ -1184,10 +1846,10 @@ def check_all(deep: bool = False, t=None) -> list[Probe]:
         out.append(Probe('metal', 'Metal Developer Tools', 'missing',
                          f'not found under {mroot}' if mroot else 'metal.exe / metallib.exe not found',
                          hint=METAL_TOOLS_URL, pinned=METAL_TOOLS_VERSION))
-    # metal-tt is Apple-internal-only: report it so nobody expects the pipeline archive here
+    # metal-tt ships in some Windows Metal builds and not others: report which this one is
     out.append(Probe('metal_tt', 'metal-tt (pipeline archive)', 'ok' if metal_tool('metal-tt') else 'missing',
                      'available' if metal_tool('metal-tt') else
-                     'not in the Windows Metal tools: the offline pipeline archive is disabled here',
+                     'not in this Metal Developer Tools build: the offline pipeline archive is disabled here',
                      required=False))
 
     # ---- the rest of the toolchain

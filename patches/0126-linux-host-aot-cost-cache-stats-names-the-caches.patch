@@ -13,14 +13,13 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: cache-stats says what a cache folder is when given a module folder
 Issue: Sunshine-Off/NX2Linux#18
-
 ---
  dm/tools/aot_cost.py            | 5 ++++-
  dm/tools/tests/test_aot_cost.py | 9 +++++++++
  2 files changed, 13 insertions(+), 1 deletion(-)
 
 diff --git a/dm/tools/aot_cost.py b/dm/tools/aot_cost.py
-index 4c731146..03c19761 100644
+index 4c7311464..03c197612 100644
 --- a/dm/tools/aot_cost.py
 +++ b/dm/tools/aot_cost.py
 @@ -207,7 +207,10 @@ def measure_text(res):
@@ -36,7 +35,7 @@ index 4c731146..03c19761 100644
      kinds = {'.o': [], '.syms': [], '.fail': []}
      for p in objd.rglob('*'):
 diff --git a/dm/tools/tests/test_aot_cost.py b/dm/tools/tests/test_aot_cost.py
-index 79414d20..92b6ea31 100644
+index 79414d206..92b6ea311 100644
 --- a/dm/tools/tests/test_aot_cost.py
 +++ b/dm/tools/tests/test_aot_cost.py
 @@ -130,6 +130,15 @@ class CacheStats(unittest.TestCase):

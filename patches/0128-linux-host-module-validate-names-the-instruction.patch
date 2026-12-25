@@ -16,7 +16,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: A fault that differs says which instruction Unicorn stopped on
 Issue: Sunshine-Off/NX2Linux#15
-
 ---
  dm/tools/module_validate.py                 | 16 ++++++-
  dm/tools/tests/test_module_validate.py      | 18 ++++++++
@@ -25,7 +24,7 @@ Issue: Sunshine-Off/NX2Linux#15
  create mode 100644 dm/tools/tests/test_module_validate_stop.py
 
 diff --git a/dm/tools/module_validate.py b/dm/tools/module_validate.py
-index c6596b47..cfb70c6a 100644
+index c6596b47e..cfb70c6a0 100644
 --- a/dm/tools/module_validate.py
 +++ b/dm/tools/module_validate.py
 @@ -180,6 +180,17 @@ def inputs(rng, mod, k):
@@ -65,7 +64,7 @@ index c6596b47..cfb70c6a 100644
              want = {f'x{i}': uc.reg_read(ref.xreg(i)) for i in range(31)}; want['sp'] = uc.reg_read(UC_ARM64_REG_SP); want['nzcv'] = uc.reg_read(UC_ARM64_REG_NZCV) >> 28
              want.update({f'v{i}': uc.reg_read(UC_ARM64_REG_Q0 + i) for i in range(32)})
 diff --git a/dm/tools/tests/test_module_validate.py b/dm/tools/tests/test_module_validate.py
-index c5906eb1..40a56ec0 100644
+index c5906eb11..40a56ec00 100644
 --- a/dm/tools/tests/test_module_validate.py
 +++ b/dm/tools/tests/test_module_validate.py
 @@ -48,4 +48,22 @@ class Validate(unittest.TestCase):
@@ -93,7 +92,7 @@ index c5906eb1..40a56ec0 100644
  if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_module_validate_stop.py b/dm/tools/tests/test_module_validate_stop.py
 new file mode 100644
-index 00000000..31edfedf
+index 000000000..31edfedf1
 --- /dev/null
 +++ b/dm/tools/tests/test_module_validate_stop.py
 @@ -0,0 +1,47 @@

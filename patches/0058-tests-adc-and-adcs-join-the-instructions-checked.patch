@@ -18,7 +18,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 4 insertions(+), 3 deletions(-)
 
 diff --git a/dm/tools/tests/test_recompile_insn.py b/dm/tools/tests/test_recompile_insn.py
-index 75df04a..62c0187 100644
+index 75df04abc..62c0187ec 100644
 --- a/dm/tools/tests/test_recompile_insn.py
 +++ b/dm/tools/tests/test_recompile_insn.py
 @@ -21,6 +21,7 @@ INSNS = [  # (word, expected disassembly)

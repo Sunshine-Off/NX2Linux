@@ -25,7 +25,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_recompile_insn.py
 
 diff --git a/dm/tools/tests/arm64_ref.py b/dm/tools/tests/arm64_ref.py
-index f73d108..79b9ffc 100644
+index f73d108f6..79b9ffc40 100644
 --- a/dm/tools/tests/arm64_ref.py
 +++ b/dm/tools/tests/arm64_ref.py
 @@ -42,3 +42,20 @@ def model_arith(x0, x1):
@@ -50,7 +50,7 @@ index f73d108..79b9ffc 100644
 +        out.append(({f'x{i}': uc.reg_read(UC_ARM64_REG_X0 + i) for i in range(4)}, uc.reg_read(UC_ARM64_REG_NZCV) >> 28))
 +    return out
 diff --git a/dm/tools/tests/remill_host.cpp b/dm/tools/tests/remill_host.cpp
-index e46e72b..ef8fc47 100644
+index e46e72b8a..ef8fc47e1 100644
 --- a/dm/tools/tests/remill_host.cpp
 +++ b/dm/tools/tests/remill_host.cpp
 @@ -10,6 +10,9 @@ bool __remill_flag_computation_sign(bool r, ...) { return r; }
@@ -80,7 +80,7 @@ index e46e72b..ef8fc47 100644
  }
 diff --git a/dm/tools/tests/test_recompile_insn.py b/dm/tools/tests/test_recompile_insn.py
 new file mode 100644
-index 0000000..75df04a
+index 000000000..75df04abc
 --- /dev/null
 +++ b/dm/tools/tests/test_recompile_insn.py
 @@ -0,0 +1,89 @@

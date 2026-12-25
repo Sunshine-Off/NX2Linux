@@ -17,7 +17,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  2 files changed, 12 insertions(+), 4 deletions(-)
 
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index bfd396e..c287dff 100644
+index bfd396e4f..c287dffea 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -255,19 +255,24 @@ class Horizon:
@@ -59,7 +59,7 @@ index bfd396e..c287dff 100644
          self.local = threading.local()
          self.threads, self.mutex_waiters, self.key_waiters = {}, {}, {}
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 9b0f241..3be5ceb 100644
+index 9b0f2417e..3be5cebc4 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -354,6 +354,7 @@ class Nvn:

@@ -20,7 +20,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  5 files changed, 125 insertions(+), 22 deletions(-)
 
 diff --git a/dm/tools/horizon_audio.py b/dm/tools/horizon_audio.py
-index 3102fcd..d2d68bc 100644
+index 3102fcde2..d2d68bcfe 100644
 --- a/dm/tools/horizon_audio.py
 +++ b/dm/tools/horizon_audio.py
 @@ -47,7 +47,7 @@ class Audio:
@@ -33,7 +33,7 @@ index 3102fcd..d2d68bc 100644
  
  def state(hz):
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index 431704f..bfd396e 100644
+index 431704f67..bfd396e4f 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -35,9 +35,16 @@ class Obj:
@@ -224,7 +224,7 @@ index 431704f..bfd396e 100644
  
      def svc_CreateThread(self, r):   # (entry, arg, stack top, priority, core) -> handle
 diff --git a/dm/tools/horizon_oe.py b/dm/tools/horizon_oe.py
-index bda57d5..86a4812 100644
+index bda57d553..86a48123d 100644
 --- a/dm/tools/horizon_oe.py
 +++ b/dm/tools/horizon_oe.py
 @@ -1,6 +1,6 @@
@@ -246,7 +246,7 @@ index bda57d5..86a4812 100644
  
  @hle('_ZN2nn2oe18GetDesiredLanguageEv', 'system language query; nn::settings::LanguageCode, 8 bytes in x0')
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 212e823..01d6d4b 100644
+index 212e82315..01d6d4b47 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -43,6 +43,7 @@ def main():
@@ -258,7 +258,7 @@ index 212e823..01d6d4b 100644
          if hasattr(hz, 'nvn'): print('NVN calls (most frequent):', sorted(hz.nvn.all_calls().items(), key=lambda kv: -kv[1])[:30])
          if hasattr(hz, 'nvn'): print('NVN queue/window/recording calls:', {k: v for k, v in hz.nvn.all_calls().items() if any(x in k for x in ('Queue', 'Window', 'Recording', 'Commands', 'Sync'))})
 diff --git a/dm/tools/tests/test_horizon_hle.py b/dm/tools/tests/test_horizon_hle.py
-index 7ecf675..8e1d0da 100644
+index 7ecf67536..8e1d0da92 100644
 --- a/dm/tools/tests/test_horizon_hle.py
 +++ b/dm/tools/tests/test_horizon_hle.py
 @@ -144,6 +144,61 @@ class Sync(unittest.TestCase):

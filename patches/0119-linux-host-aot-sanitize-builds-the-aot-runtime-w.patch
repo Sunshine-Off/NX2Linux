@@ -15,14 +15,13 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: AOT_SANITIZE gives tests a sanitizer build of the AOT runtime, off by default, with its own cache key
 Issue: Sunshine-Off/NX2Linux#12
-
 ---
  dm/tools/aot_lift.py                 | 18 ++++++++++---
  dm/tools/tests/test_aot_lift_unit.py | 40 ++++++++++++++++++++++++++--
  2 files changed, 53 insertions(+), 5 deletions(-)
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index c1a19882..0798731f 100644
+index c1a19882c..0798731f3 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -138,13 +138,25 @@ def inline_accessors(ll):
@@ -71,7 +70,7 @@ index c1a19882..0798731f 100644
                  cmd = ['clang++', '-shared', '-std=c++17', *base, str(HERE / 'aot_runtime.cpp'), table, stubs, *objs.values(), '-o', so, '-Wl,--no-undefined']
              rsp = os.path.join(d, f'link{n}.rsp')   # a whole library has tens of thousands of objects: more than the kernel's argument limit, so clang reads them from a response file
 diff --git a/dm/tools/tests/test_aot_lift_unit.py b/dm/tools/tests/test_aot_lift_unit.py
-index de7ba52b..1b1af876 100644
+index de7ba52bc..1b1af8764 100644
 --- a/dm/tools/tests/test_aot_lift_unit.py
 +++ b/dm/tools/tests/test_aot_lift_unit.py
 @@ -1,6 +1,7 @@

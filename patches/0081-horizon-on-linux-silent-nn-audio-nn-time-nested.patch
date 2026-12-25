@@ -11,7 +11,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: S7bis: silent audio, time, first frames presented by Xenoblade Chronicles 2, and AOT runtime fixes found doing it; tests use synthetic code and fake guest memory, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_audio.py               | 254 ++++++++++++++++++++++++
  dm/tools/horizon_hle.py                 |  44 +++-
@@ -27,7 +26,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
 
 diff --git a/dm/tools/horizon_audio.py b/dm/tools/horizon_audio.py
 new file mode 100644
-index 0000000..3102fcd
+index 000000000..3102fcde2
 --- /dev/null
 +++ b/dm/tools/horizon_audio.py
 @@ -0,0 +1,254 @@
@@ -286,7 +285,7 @@ index 0000000..3102fcd
 +    if (r[1] & M32) <= 0 or not r[0]: ret(r, 0); return
 +    hz.wr(r[0], b'AudioBuiltInSpeakerOutput'.ljust(0x80, b'\0')); ret(r, 1)
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index 55fc2cf..8d076d9 100644
+index 55fc2cfe3..8d076d9ad 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -117,6 +117,9 @@ class Horizon:
@@ -368,7 +367,7 @@ index 55fc2cf..8d076d9 100644
          t = self.current(); r[0], r[1] = OK, (t.tid if t else self.thread_id)
  
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 46e8d1c..a52c635 100644
+index 46e8d1c0e..a52c63544 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -3,7 +3,7 @@ host functions for the NVN names it asks for; the objects the game allocates (de
@@ -465,7 +464,7 @@ index 46e8d1c..a52c635 100644
  def _(n, r): ret(r, int(bool(n.get(r[0]).get('recording'))))
  @nvn('nvnCommandBufferCopyCommands')
 diff --git a/dm/tools/horizon_overrides.py b/dm/tools/horizon_overrides.py
-index 5d94818..5fd8a23 100644
+index 5d9481800..5fd8a23bb 100644
 --- a/dm/tools/horizon_overrides.py
 +++ b/dm/tools/horizon_overrides.py
 @@ -53,7 +53,7 @@ def install_profile(horizon, profile):
@@ -478,7 +477,7 @@ index 5d94818..5fd8a23 100644
      for sym, value, why, src in horizon_trivial.TRIVIAL:   # generated from the Mach host: entries that do nothing or return a constant; a hand-written port of the same symbol wins
          if sym in TABLE: continue
 diff --git a/dm/tools/horizon_profile_xc2.py b/dm/tools/horizon_profile_xc2.py
-index 7079df3..cd31a89 100644
+index 7079df37b..cd31a8904 100644
 --- a/dm/tools/horizon_profile_xc2.py
 +++ b/dm/tools/horizon_profile_xc2.py
 @@ -9,7 +9,3 @@ PROFILE = {}
@@ -490,7 +489,7 @@ index 7079df3..cd31a89 100644
 -@workaround('_ZN3ssd9SoundCore4InitERKNS0_9InitParamE', 'no nn::audio renderer server on the host yet: the game\'s sound engine is not started (it would assert in ssd::SystemCorePlatform::QuitAudioDevice); sound is off')
 -def sound_init(hz, r): r[0] = 1
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index b8f9ed2..eac3f08 100644
+index b8f9ed25c..eac3f0802 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -38,12 +38,20 @@ def main():
@@ -520,7 +519,7 @@ index b8f9ed2..eac3f08 100644
  if __name__ == '__main__': main()
 diff --git a/dm/tools/horizon_time.py b/dm/tools/horizon_time.py
 new file mode 100644
-index 0000000..5b12b09
+index 000000000..5b12b0966
 --- /dev/null
 +++ b/dm/tools/horizon_time.py
 @@ -0,0 +1,70 @@
@@ -595,7 +594,7 @@ index 0000000..5b12b09
 +hle('_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE', 'time zone rule from the time service; the host zone is used instead')(lambda hz, r: r.__setitem__(0, RES_OK))
 +hle('_ZN2nn4time26StandardNetworkSystemClock20IsAccuracySufficientEv', 'network clock accuracy: offline, never sufficient')(lambda hz, r: r.__setitem__(0, 0))
 diff --git a/dm/tools/tests/test_horizon_services.py b/dm/tools/tests/test_horizon_services.py
-index 9fda5fc..5d17bf4 100644
+index 9fda5fc43..5d17bf435 100644
 --- a/dm/tools/tests/test_horizon_services.py
 +++ b/dm/tools/tests/test_horizon_services.py
 @@ -162,6 +162,47 @@ class Stubs(unittest.TestCase):

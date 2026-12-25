@@ -11,7 +11,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: the replay and conversion of NVN draws in C, off the Python bridge and the GIL
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_nvn.py        |  49 ++++--
  dm/tools/horizon_run.py        |   1 +
@@ -23,7 +22,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  create mode 100644 dm/tools/nvn_replay.py
 
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 15c6959..9b0f241 100644
+index 15c695903..9b0f2417e 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -50,6 +50,7 @@ class Nvn:
@@ -165,7 +164,7 @@ index 15c6959..9b0f241 100644
          if hz.nvn.gpu and os.environ.get('NX2LINUX_NVN_ASYNC', '1') != '0': hz.nvn.start_worker(); hz.log('[nvn] the queue runs on its own thread')   # NX2LINUX_NVN_ASYNC=0: the submitting thread replays
      r[0] = hz.nvn.lookup(hz.cstring(r[0]))
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 9496093..212e823 100644
+index 949609366..212e82315 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -42,6 +42,7 @@ def main():
@@ -177,7 +176,7 @@ index 9496093..212e823 100644
          if hasattr(hz, 'nvn'): print('NVN calls (most frequent):', sorted(hz.nvn.all_calls().items(), key=lambda kv: -kv[1])[:30])
          if hasattr(hz, 'nvn'): print('NVN queue/window/recording calls:', {k: v for k, v in hz.nvn.all_calls().items() if any(x in k for x in ('Queue', 'Window', 'Recording', 'Commands', 'Sync'))})
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index f1b84fd..f241ef3 100644
+index f1b84fddc..f241ef342 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -528,41 +528,46 @@ class GpuBackend:
@@ -260,7 +259,7 @@ index f1b84fd..f241ef3 100644
          """The VkComponentSwizzle of r, g, b, a for sampling a texture: the texture builder's swizzle, the view's over it, a format without alpha reading 1 (0: identity)"""
          t = self.nvn.o.get(ptr) if ptr else None
 diff --git a/dm/tools/nvn_rec.py b/dm/tools/nvn_rec.py
-index 56ed68f..ad640b5 100644
+index 56ed68f2e..ad640b576 100644
 --- a/dm/tools/nvn_rec.py
 +++ b/dm/tools/nvn_rec.py
 @@ -8,6 +8,7 @@ import struct
@@ -302,7 +301,7 @@ index 56ed68f..ad640b5 100644
  
 diff --git a/dm/tools/nvn_replay.py b/dm/tools/nvn_replay.py
 new file mode 100644
-index 0000000..d08f4ce
+index 000000000..d08f4ce03
 --- /dev/null
 +++ b/dm/tools/nvn_replay.py
 @@ -0,0 +1,263 @@
@@ -570,7 +569,7 @@ index 0000000..d08f4ce
 +        blobs = [i for i, (x, y) in enumerate(zip(a[1], b[1])) if x != y]
 +        return f'fields {names or "-"}, memory blobs {blobs or "-"} ({len(a[1])} against {len(b[1])})'
 diff --git a/dm/tools/tests/test_nvn_rec.py b/dm/tools/tests/test_nvn_rec.py
-index 006f520..8992b77 100644
+index 006f520b6..8992b7756 100644
 --- a/dm/tools/tests/test_nvn_rec.py
 +++ b/dm/tools/tests/test_nvn_rec.py
 @@ -1,6 +1,6 @@

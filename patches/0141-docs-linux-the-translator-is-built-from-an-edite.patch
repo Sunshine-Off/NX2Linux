@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shikosu <teovidal01@gmail.com>
+Date: Fri, 25 Dec 2026 15:04:03 +0100
+Subject: [PATCH] docs(linux): the translator is built from an edited copy, and
+ no counts that go stale
+
+The architecture page gave the number of test files and of patches, both out of date since the engine update: it now says what they are for. It also says that the shader translator is built from a copy of upstream's sources with the options removed that only the Mac host serves, and why.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+Upstream-Status: fork-only
+Reason: The page describes the Linux host, which exists only in this fork
+Issue: Sunshine-Off/NX2Linux#67
+---
+ docs/linux/architecture.md | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/docs/linux/architecture.md b/docs/linux/architecture.md
+index 9866fcb0..c266f73b 100644
+--- a/docs/linux/architecture.md
++++ b/docs/linux/architecture.md
+@@ -63,7 +63,7 @@ What was measured (Xenoblade Chronicles 2, one scenario, a few runs each, not th
+ What is deduced and not measured:
+ 
+ - Distribution. The recompiler (`elf_module.py`, `aot_lift.py`, `jump_tables.py`) is Python and is needed to build a game. A C host would not remove Python from the chain, it would only remove it from the run. The workers already run isolated (`-I`) in a venv that holds capstone, unicorn and lz4.
+-- Tests. The engine has 120 test files and the queue has 110 patches, and the Xenoblade 2 results rest on this host. A rewrite would restart that evidence from zero, with no measured reason to expect more than the same C paths added one by one.
++- Tests. The Linux tests and the Linux patches of the queue are written for this host, and the Xenoblade 2 results rest on it. A rewrite would restart that evidence from zero, with no measured reason to expect more than the same C paths added one by one.
+ 
+ ### Criteria to reopen it
+ 
+@@ -79,7 +79,7 @@ Each criterion has a measurement. The first is a frame rate and a profile, the s
+ ### What stays in Python
+ 
+ - The kernel and OS services: threads, fibres, mutexes and events (`horizon_hle.py`, `horizon_fiber.py`), IPC services (`horizon_services.py`, `horizon_account.py`, `horizon_oe.py`, `horizon_vi.py`, `horizon_time.py`), file system and saves (`horizon_fs.py`), HID and input (`horizon_hid.py`, `horizon_input.py`), game profiles and overrides (`horizon_game.py`, `horizon_overrides.py`, `horizon_trivial.py`), the run and its report (`horizon_run.py`).
+-- The NVN object model and its shader chain: `horizon_nvn.py`, `nvn_state.py`, `nvn_layout.py`, and `nvn_spirv.py`, which drives the .NET shader translator.
++- The NVN object model and its shader chain: `horizon_nvn.py`, `nvn_state.py`, `nvn_layout.py`, and `nvn_spirv.py`, which drives the .NET shader translator. The translator is built from a copy of upstream's sources with a few edits (`LINUX_EDITS` in `nvn_spirv.py`), because some of its options make a shader read tables, or leave stores, that only the Mac host serves. On the Vulkan host such a shader would compute wrong values or crash the process. Upstream's own files stay as they are, and a shader that uses a resource the translator does not list for the host is refused and counted.
+ - The fallback paths of draw replay: programs with storage images, indirect draws and `DrawTexture`, in `nvn_gpu.py` and `nvn_replay.py`.
+ - The thin bindings to the C libraries (`horizon_display.py`, `horizon_gpu.py`, `horizon_mix.py`, `horizon_audio.py`, `horizon_movie.py`).
+ 

@@ -11,7 +11,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: AArch64 -> x86_64 recompilation (NX2Linux S7): EXT, CRC32 and YIELD lifted correctly, found on a real module; tests use synthetic one-instruction functions, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7-first-game)
-
 ---
  dm/tools/aot_lift.py            | 4 +++-
  dm/tools/module_validate.py     | 2 +-
@@ -19,7 +18,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7-first-game)
  3 files changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 6982f73..371ac8d 100644
+index 6982f7300..371ac8d06 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -239,7 +239,9 @@ class Aot:
@@ -34,7 +33,7 @@ index 6982f73..371ac8d 100644
              missing = missing_symbols(r.stderr)
              if stub_unliftable:
 diff --git a/dm/tools/module_validate.py b/dm/tools/module_validate.py
-index 5963b8f..c28722a 100644
+index 5963b8fb0..c28722a8a 100644
 --- a/dm/tools/module_validate.py
 +++ b/dm/tools/module_validate.py
 @@ -218,7 +218,7 @@ def worker(a):
@@ -47,7 +46,7 @@ index 5963b8f..c28722a 100644
              r['cases'] += 1
          counts['table-jumps'] = aot.stat('indirect_jumps') - j0; counts['jit-or-error-requests'] = aot.stat('fallback_requests') - f0   # indirect jumps taken (the tables') and those no AOT entry took
 diff --git a/dm/tools/tests/test_aot_simd.py b/dm/tools/tests/test_aot_simd.py
-index f18ef18..9866b5f 100644
+index f18ef18e3..9866b5f19 100644
 --- a/dm/tools/tests/test_aot_simd.py
 +++ b/dm/tools/tests/test_aot_simd.py
 @@ -181,6 +181,8 @@ NEON_INT = (   # batch 4: integer NEON (the instructions Balatro uses most: shif

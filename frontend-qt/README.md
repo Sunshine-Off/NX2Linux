@@ -74,12 +74,15 @@ written once and runs everywhere Python and Qt do.
 | | SwiftUI (`frontend/`) | Qt (this) |
 |---|---|---|
 | Platforms | macOS 13+ | Windows 10+, macOS 11+ |
-| Language | Swift | Python 3.9+ |
-| Strings | `Localization.swift` | generated from that same file |
+| Language | Swift | Python 3.9+ for the launcher and its tests |
+| Strings | `l10n/*.json`, read by `LocalizationFiles.swift` | the same files, read by `nspb_qt/l10n.py` |
 | Build logic | runs the Python scripts | runs the same scripts |
 
-The strings are **generated** from the SwiftUI table (`gen_localization.py`), so the two front
-ends cannot drift apart: edit `Localization.swift`, run the generator.
+The strings are **read** from `../frontend/l10n/<code>.json`, one file per language, so the two front
+ends cannot drift apart: a new string is a line in `en.json` and in `zh.json`. The language list comes
+from the files too (`Lang.all()`, each language's own name and the locale names that select it,
+Windows ones such as `german` included, are in its `_language` entry), so a new language is one new file
+and no change here. A frozen build carries the folder as `l10n` (`build-qt.yml` adds it with `--add-data`).
 
 ## Run it
 
@@ -105,41 +108,65 @@ the bundle's `fonts` folder (`build-qt.yml`). If the file is missing the system 
   Metal toolchain** (macOS) or the **Windows cross toolchain** (see [Windows build](#windows-build)),
   plus xcodegen / zstd / spirv-cross. Each row has an install button when a command can fix it.
   The interpreter search covers the Pythons **uv** installs (`~/.local/share/uv/python`,
-  `~/.local/bin`, `UV_PYTHON_INSTALL_DIR`; `%LOCALAPPDATA%\uv\python` on Windows) and picks the
+  `~/.local/bin`, `UV_PYTHON_INSTALL_DIR`, or `%LOCALAPPDATA%\uv\python` on Windows) and picks the
   newest one that runs at 3.12 or newer — the script's own floor — with the build packages.
-- Pick a game folder (or its four inputs separately). Base / update / DLC / `prod.keys` are
-  recognised from the dump names.
-- Build: runs the same script the SwiftUI app runs, streams its stage lines and log, then packs
-  the RomFS archive and reports where the IPA and archive landed.
+- Pick a game folder (or its four inputs separately), or drop files directly. Base / update / DLC /
+  `prod.keys` are recognised from the dump names, and Switch 2 folders or `.nup` files need no keys.
+- Multi-game batch queue (`nspb_qt/build_queue.py`): discover and group multiple games from a folder,
+  queue builds and refreshes across games (`BuildQueue`), and persist queue state with crash/restart
+  recovery.
+- Build and fast refresh: runs the same script the SwiftUI app runs with per-stage progress bars and
+  live log output (`--progress lines`), packs the RomFS archive (`romfs.img`), exports shared-app IPAs
+  (with optional custom Bundle ID) or standalone `DmGame.framework` packages (`win/shell_export.py`),
+  and persists zstd-compressed `build-seeds` for fast incremental refreshes while preserving DLCs
+  (`refresh_flow.py`, `build_seed_cache.py`).
+- Cheats and virtual Amiibo (`nspb_qt/cheats.py`, `nspb_qt/amiibo.py`): online cheat fetching
+  (CheatSlips, ibnux, switch-cheats-db), ARM64 safety screening, `--cheat-dir` trampoline baking,
+  and a built-in virtual Amiibo manager (`N3evin/AmiiboAPI`) generating 540-byte NTAG215 `.bin` cards.
+- Full iOS in-game menu parity (`win/ios/Launcher.m`): Windows-built iOS packages include
+  `DM_SHELL_MENU` live settings toggling, grouped Cheats menus, the native Objective-C in-game Memory
+  Scanner (`CheatScanner`), and one-tap Amiibo scanning.
+- Windows Oodle emulated heap expansion: `nspb_qt/win/arm64_emu.py` grows the Unicorn heap in 64 MiB
+  steps up to 2 GiB on demand so large shader chunks (such as Pokémon Violet) unpack cleanly.
+- Self-update (`nspb_qt/app_update.py`): checks `releases/latest` for `NX2Apple-windows-x64.zip`,
+  verifies the SHA-256 digest when present, and unpacks and swaps the bundle in place via a detached
+  updater script after the running process exits. Repository download and update buttons also exist
+  (`Download repository`, `Check for updates`).
+- Show in folder follows the selected IPA kind, checking the app bundle inside each candidate
+  IPA. Remembered outputs still work after a folder change or when a profile supplies the filename.
+  Missing files, unrecognized archives and outputs of the other kind are not offered.
 - `--work-dir` is passed only when the checkout's script declares it (an upstream checkout has
   no such option — issue #5).
-- Languages: Chinese, Swedish, German or French on devices in those languages, English elsewhere, and the
-  header button switches.
+- Languages: all **10 languages** with a file in `frontend/l10n` (`en`, `zh`, `sv`, `de`, `fr`, `it`,
+  `es`, `ja`, `ko`, `pt-br`) on matching systems, English elsewhere, and the header selector cycles
+  through them.
 
 ## What is not there yet
 
-- **The Windows build path has run on a real Windows machine** — a handheld PC, which is where the
-  bug reports came from — through repository download, git auto-install and the LLVM / SDK / .NET
-  downloads. The compile, link, `Metal` compile and the final IPA on Windows have still not been
-  exercised end to end against a genuine LLVM-MinGW + iPhoneOS SDK + Metal Developer Tools
-  install. See [Windows build → Open risks](#open-risks).
-- No self-update. Repository download and update buttons do exist (`Download repository`,
-  `Check for updates`, `Pull updates`), and they log what git is doing.
-- No per-stage progress bar, no cancel-with-cleanup (cancel terminates the child).
+- **Windows build coverage across titles remains evolving.** Single-title Windows builds (such as
+  Rhythm Heaven Groove) and large-block Oodle heap expansion have progressed significantly, while
+  full end-to-end physical validation across all titles — especially large Oodle titles — remains
+  subject to [Windows build → Open risks](#open-risks).
+- **No `nxkit` support.** The Qt front end builds with `nxnative` (and optional `s2arm`), whereas
+  `nxkit (Beta)` is macOS-only in the SwiftUI launcher.
+- **Cancel terminates the child process.** Stopping an active build ends the child process group
+  and marks any remaining queue items without rolling back partial temporary files beyond seed cleanup.
 
 ## Layout
 
 ```
 nspb_qt/
-  __main__.py       entry point
-  model.py          state, dependency detection, build runner (Qt signals, no widgets)
-  ui.py             the window
-  platform_util.py  per-OS paths, tool discovery, child environment
-  i18n.py           language choice
-  localization.py   generated from ../frontend/Sources/NSPortBuilder/Localization.swift
-  win/              the Windows build path; imported only when sys.platform is win32
-gen_localization.py regenerates localization.py
-tests/test_win.py   the Windows-path tests that can run on macOS
+  __main__.py         entry point
+  model.py            state, dependency detection, build runner (Qt signals, no widgets)
+  build_queue.py      multi-game batch queue and discovery
+  refresh_flow.py     fast refresh and batch refresh orchestration
+  app_update.py       Windows self-update
+  ui.py               the window
+  platform_util.py    per-OS paths, tool discovery, child environment
+  i18n.py             language choice
+  l10n.py             the texts, read from ../frontend/l10n/*.json (the SwiftUI app reads the same files)
+  win/                the Windows build path, imported only when sys.platform is win32
+tests/test_win.py     the Windows-path tests that can run on macOS
 ```
 
 ---
@@ -187,12 +214,12 @@ Run this first if you prefer the command line. It lists what is missing and wher
 python -m nspb_qt.win.doctor
 ```
 
-1. **Python 3.10+**, then `pip install PySide6 lz4 capstone fonttools zbic pillow`
+1. **Python 3.12+** for the game build scripts, then `pip install PySide6 lz4 capstone fonttools zbic pillow`
    (and `backports.zstd` before Python 3.14).
 2. **.NET SDK 10** — the app downloads it (the zip, not the installer: no administrator rights,
    about 287 MB), or get it from <https://dotnet.microsoft.com/download/dotnet/10.0> (SDK, x64).
-   `nx_extract` targets `net10.0`, so SDK 8 or 9 alone is not enough, and the dependency row says so
-   rather than failing halfway through a build.
+   Windows builds use it to run `dmsh_xlate.dll` (and S2Arm when selected), so SDK 8 or 9 alone is
+   not enough, and the dependency row says so rather than failing halfway through a build.
 3. **LLVM-MinGW 20261020** — the app's Dependencies panel downloads and verifies it, or:
 
    ```bat
@@ -296,16 +323,19 @@ time.
 
 ## Known unsupported game types
 
-These need the game's own arm64 code to run, which upstream does inside a **Mac host**. No
-Windows PC can do that, so the build stops with an explanatory message rather than producing a
-broken IPA:
+Steps that genuinely require booting the game's own arm64 code inside a **Mac host** cannot run on
+a Windows PC without pre-captured data, so the build stops with an explanatory message rather than
+producing a broken IPA:
 
-- **Run-time shader capture** — GLSLC capture (Fire Emblem: Three Houses, Portal), Vulkan
-  capture (Super Mario Galaxy), GL capture of a non-LÖVE game. The game compiles its shaders
-  only while running.
-- **Unreal / Oodle decoding** — games whose shaders sit inside Oodle-compressed or Trinity packs
-  (Pokémon Legends: Z-A, PlatinumGames titles, DRAGON QUEST XI S, …). Upstream decodes them by
-  running the game's own decoder.
+- **Uncaptured run-time shaders, JIT, or NROs** — Windows reuses existing `gl_capture`,
+  `vk_capture`, `glslc_capture`, `jit_capture/`, and `jit/jit.img` folders, compiles embedded GLSL
+  sources offline via `glslc_emu.py`, reconstructs LÖVE (`love_shaders.py`) and GameMaker
+  (`gm_shaders.py`) OpenGL shaders offline, and decodes `nxboot` NROs offline via `nro_emu.py`.
+  Titles that still require live Mac-host capture without existing captures (such as runtime Vulkan
+  capture, non-LÖVE/GameMaker OpenGL capture, missing runtime `nn::jit` dumps, or other runtime
+  NROs) are refused up front.
+- **Oodle decoding** is handled on Windows through `oodle_emu.py` (with `arm64_emu.py` expanding
+  the emulated heap up to 2 GiB on demand, or native x64 Oodle DLL passthrough when available).
 - **The heap check** for a provisional profile. Replaced by an estimate (a 2 GB pool for a game
   with virtual address memory). See `driver.heap_check`.
 - **The pipeline archive** (`pso_offline.py` / `metal-tt`). Apple's Windows Metal tools do not
@@ -314,7 +344,7 @@ broken IPA:
 - **`--prepare-xcode`**, **`--platform mac`** and **`--platform mac-app`**. Refused up front.
 
 Games whose shaders are in the RomFS — Mario Wonder, Odyssey, Mario Kart 8 Deluxe, the Zelda
-titles, Metroid Dread — do not need any of that.
+titles, Metroid Dread — do not need any capture step.
 
 ## Run a build
 
@@ -328,9 +358,9 @@ the tool offers it. The IPA name and the RomFS archive come out where the macOS 
 
 ## Open risks
 
-The app's own toolchain discovery, downloads and repository handling have now run on a real
-Windows machine (a handheld PC). These are the parts that still have not, and that only a full
-build on Windows plus a device run can settle:
+The frontend's setup has run on Windows, and one locally patched Windows build installed, launched
+and started the game on an iPhone. That test does not settle these risks
+for other games or for an unmodified checkout:
 
 1. **Shader libraries on the device.** They come from the Windows Metal compiler, not Xcode's.
    They must load and render on iOS 26+ (`newLibraryWithURL`). `own_compilers.py` accepts a

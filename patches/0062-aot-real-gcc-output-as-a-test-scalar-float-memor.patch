@@ -33,7 +33,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_aot_realistic.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index cb8f148..f05b067 100644
+index cb8f1485e..f05b06760 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -14,6 +14,11 @@ RET = 0xD65F03C0
@@ -58,7 +58,7 @@ index cb8f148..f05b067 100644
              raise LinkError('build failed:\n' + r.stderr[-2000:])
          self.lib = ctypes.CDLL(so)
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index fb6abfa..53e4a6f 100644
+index fb6abfabd..53e4a6f88 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -79,6 +79,7 @@ COMPARE(eq) COMPARE(neq) COMPARE(slt) COMPARE(sle) COMPARE(sgt) COMPARE(sge) COM
@@ -71,7 +71,7 @@ index fb6abfa..53e4a6f 100644
  // the location in between. The access must be naturally aligned, as the hardware requires of an exclusive access: otherwise an explicit error.
 diff --git a/dm/tools/tests/realistic_sample.c b/dm/tools/tests/realistic_sample.c
 new file mode 100644
-index 0000000..6385ff4
+index 000000000..6385ff47f
 --- /dev/null
 +++ b/dm/tools/tests/realistic_sample.c
 @@ -0,0 +1,51 @@
@@ -128,7 +128,7 @@ index 0000000..6385ff4
 +}
 diff --git a/dm/tools/tests/test_aot_lift_unit.py b/dm/tools/tests/test_aot_lift_unit.py
 new file mode 100644
-index 0000000..ac5f1a7
+index 000000000..ac5f1a72d
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_lift_unit.py
 @@ -0,0 +1,20 @@
@@ -153,7 +153,7 @@ index 0000000..ac5f1a7
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/dm/tools/tests/test_aot_memory.py b/dm/tools/tests/test_aot_memory.py
-index 041feec..92c8b57 100644
+index 041feec4a..92c8b5763 100644
 --- a/dm/tools/tests/test_aot_memory.py
 +++ b/dm/tools/tests/test_aot_memory.py
 @@ -102,3 +102,23 @@ class Memory(unittest.TestCase):
@@ -182,7 +182,7 @@ index 041feec..92c8b57 100644
 +            finally: aot.close()
 diff --git a/dm/tools/tests/test_aot_realistic.py b/dm/tools/tests/test_aot_realistic.py
 new file mode 100644
-index 0000000..5efa5e8
+index 000000000..5efa5e8e3
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_realistic.py
 @@ -0,0 +1,109 @@

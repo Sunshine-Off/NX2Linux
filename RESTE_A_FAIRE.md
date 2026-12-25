@@ -275,7 +275,7 @@ Audit en lecture seule : aucun fichier suivi modifié, aucun commit, aucune inst
 | `python3 -m unittest discover tools/tests` | 124 OK, 22 ignorés (ripgrep absent à ce moment-là, module `cryptography` absent). Non relancé depuis l'installation de ripgrep. |
 | `python3 -m unittest discover -s linux/cli/tests` | 17 OK |
 | `compileall` sur `engine/dm/tools`, `dm/games`, `scripts` | rc=0 |
-| `python3 frontend-qt/gen_localization.py` | 1 047 chaînes, `localization.py` inchangé |
+| `python3 frontend-qt/gen_localization.py` | 1 047 chaînes, `localization.py` inchangé. Commande supprimée depuis par NX2Apple : les chaînes sont des fichiers JSON dans `frontend/l10n/`, il n'y a plus rien à générer. |
 | `dotnet build nx_extract.csproj -c Release` | 0 erreur, 3,3 s (.NET 10.0.113) |
 | Tests moteur (chaîne `toolchain-clean`, Remill + dynarmic) | voir ci-dessous |
 | `curl https://api.github.com/repos/Sunshine-Off/NX2Linux` (lecture publique) | `has_issues: false`, `fork: true`, parent `LNPANDY/NX2Apple` |

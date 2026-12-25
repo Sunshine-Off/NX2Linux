@@ -9,7 +9,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: NX2Linux architecture page: Linux only, nothing for upstream
 Issue: Sunshine-Off/NX2Linux#1
-
 ---
  docs/linux/architecture.md | 70 ++++++++++++++++++++++++++++++++++++++
  1 file changed, 70 insertions(+)
@@ -17,7 +16,7 @@ Issue: Sunshine-Off/NX2Linux#1
 
 diff --git a/docs/linux/architecture.md b/docs/linux/architecture.md
 new file mode 100644
-index 0000000..d26b4c1
+index 000000000..d26b4c1c9
 --- /dev/null
 +++ b/docs/linux/architecture.md
 @@ -0,0 +1,70 @@

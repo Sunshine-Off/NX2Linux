@@ -7,7 +7,6 @@ Subject: [PATCH] Linux host: horizon_run --build-only recompiles into the
 Upstream-Status: fork-only
 Reason: nx2linux build recompiles with the exact cache keys of a run without starting the game
 Issue: Sunshine-Off/NX2Linux#11
-
 ---
  dm/tools/horizon_run.py                       |  3 +++
  dm/tools/tests/test_horizon_run_build_only.py | 23 +++++++++++++++++++
@@ -15,7 +14,7 @@ Issue: Sunshine-Off/NX2Linux#11
  create mode 100644 dm/tools/tests/test_horizon_run_build_only.py
 
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 2ac8c23..5d107bf 100644
+index 2ac8c23bc..5d107bf15 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -20,6 +20,7 @@ def main():
@@ -37,7 +36,7 @@ index 2ac8c23..5d107bf 100644
          import horizon_display
 diff --git a/dm/tools/tests/test_horizon_run_build_only.py b/dm/tools/tests/test_horizon_run_build_only.py
 new file mode 100644
-index 0000000..80be338
+index 000000000..80be33891
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_run_build_only.py
 @@ -0,0 +1,23 @@

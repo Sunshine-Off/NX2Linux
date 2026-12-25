@@ -56,3 +56,7 @@ ProdKeys*
 
 # Probe outputs (DmProbe.ipa and friends): built locally, never committed
 /probe-out/
+
+# Local public artwork for the Nintendo screenshot demo.
+/frontend-ios/Demo/ReviewCatalog/*
+!/frontend-ios/Demo/ReviewCatalog/README.md

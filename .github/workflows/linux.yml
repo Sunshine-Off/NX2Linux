@@ -1,7 +1,8 @@
 # Linux x86_64 checks (NX2Linux, issue P0-e). Everything here needs no game, no key and no GPU, and no Remill/dynarmic toolchain:
 # installing that toolchain on a runner depends on tools/setup_toolchain.sh working on more than Fedora (issue #41), so the engine tests that need
 # Remill (aot_*, elf_module's compile tests, module_validate) SKIP on this runner and run locally with the `toolchain-clean` environment.
-# The engine is made by `tools/engine.py sync`, like in tests.yml (the repository tracks no engine file).
+# The engine is made by `tools/engine.py sync`, like in tests.yml (the repository tracks no engine file). Its tests are not all of
+# dm/tools/tests: upstream's macOS ones are left out, see tools/linux_engine_tests.py (`list` prints what runs and what is excluded).
 name: linux
 
 on:
@@ -51,18 +52,10 @@ jobs:
       - name: CLI tests
         run: python3 -m unittest discover -s linux/cli/tests
       - name: Engine tests that need no game and no toolchain
-        working-directory: engine/dm/tools/tests
         run: |
-          # One process per file, from this folder (the tests import each other by bare name). test_il2cpp_sym imports by package name and runs from engine/.
-          failed=0
-          for f in test_*.py; do
-            [ "$f" = test_il2cpp_sym.py ] && continue
-            if ! "$NX2_PYTHON" -m unittest -v "${f%.py}" > "$RUNNER_TEMP/$f.log" 2>&1; then
-              tail -n 40 "$RUNNER_TEMP/$f.log"; echo "::error::$f failed"; failed=1
-            fi
-          done
-          (cd ../../.. && "$NX2_PYTHON" -m unittest dm.tools.tests.test_il2cpp_sym) || failed=1
-          exit $failed
+          # tools/linux_engine_tests.py picks them: upstream's portable bucket, every test the Linux patches create, and its INCLUDED table.
+          "$NX2_PYTHON" -m pip install fonttools   # upstream's portable tests import it too, the workers do not
+          "$NX2_PYTHON" tools/linux_engine_tests.py run --gha
 
   host:
     name: Linux host (CMake, ctest)

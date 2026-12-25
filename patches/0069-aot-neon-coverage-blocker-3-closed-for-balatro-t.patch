@@ -22,7 +22,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  3 files changed, 104 insertions(+), 12 deletions(-)
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 6794440..6982f73 100644
+index 67944402d..6982f7300 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -47,7 +47,7 @@ def include_dir():
@@ -89,7 +89,7 @@ index 6794440..6982f73 100644
              missing = missing_symbols(r.stderr)
              if stub_unliftable:
 diff --git a/dm/tools/tests/test_aot_realistic.py b/dm/tools/tests/test_aot_realistic.py
-index af0e054..c51feb8 100644
+index af0e0549c..c51feb895 100644
 --- a/dm/tools/tests/test_aot_realistic.py
 +++ b/dm/tools/tests/test_aot_realistic.py
 @@ -18,9 +18,9 @@ GCC = shutil.which('aarch64-linux-gnu-gcc')
@@ -114,7 +114,7 @@ index af0e054..c51feb8 100644
          self.compare(a, 'cas16', [{'x0': DATA + 34, 'x1': e, 'x2': 9} for e in (0, 0x2321, 0x2322)])   # 16-bit exclusives
          self.compare(a, 'objcopy', [{'x0': DATA + 0x100, 'x1': DATA + o} for o in (0x20, 0x31)])        # copies a struct with Q stores/loads
 diff --git a/dm/tools/tests/test_aot_simd.py b/dm/tools/tests/test_aot_simd.py
-index 02a9b1f..f18ef18 100644
+index 02a9b1f57..f18ef18e3 100644
 --- a/dm/tools/tests/test_aot_simd.py
 +++ b/dm/tools/tests/test_aot_simd.py
 @@ -50,7 +50,7 @@ def assemble(lines, tmp):

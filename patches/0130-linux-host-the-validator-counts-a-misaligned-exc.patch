@@ -18,7 +18,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: Unicorn faults on a misaligned exclusive access and x86 does not: counted apart, only when verified
 Issue: Sunshine-Off/NX2Linux#15
-
 ---
  dm/tools/module_validate.py                 | 29 ++++++++++-
  dm/tools/tests/test_module_validate.py      | 26 ++++++++++
@@ -28,7 +27,7 @@ Issue: Sunshine-Off/NX2Linux#15
  5 files changed, 130 insertions(+), 7 deletions(-)
 
 diff --git a/dm/tools/module_validate.py b/dm/tools/module_validate.py
-index cfb70c6a..ef5c7b51 100644
+index cfb70c6a0..ef5c7b519 100644
 --- a/dm/tools/module_validate.py
 +++ b/dm/tools/module_validate.py
 @@ -191,6 +191,28 @@ def stop_instruction(pc, img, base):
@@ -81,7 +80,7 @@ index cfb70c6a..ef5c7b51 100644
                  continue
              want = {f'x{i}': uc.reg_read(ref.xreg(i)) for i in range(31)}; want['sp'] = uc.reg_read(UC_ARM64_REG_SP); want['nzcv'] = uc.reg_read(UC_ARM64_REG_NZCV) >> 28
 diff --git a/dm/tools/tests/test_module_validate.py b/dm/tools/tests/test_module_validate.py
-index 40a56ec0..1300ac80 100644
+index 40a56ec00..1300ac803 100644
 --- a/dm/tools/tests/test_module_validate.py
 +++ b/dm/tools/tests/test_module_validate.py
 @@ -66,4 +66,30 @@ class UnicornCannotRun(unittest.TestCase):
@@ -116,7 +115,7 @@ index 40a56ec0..1300ac80 100644
 +
  if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_module_validate_stop.py b/dm/tools/tests/test_module_validate_stop.py
-index 31edfedf..b4339a5a 100644
+index 31edfedf1..b4339a5a3 100644
 --- a/dm/tools/tests/test_module_validate_stop.py
 +++ b/dm/tools/tests/test_module_validate_stop.py
 @@ -43,5 +43,58 @@ class Stop(unittest.TestCase):
@@ -179,7 +178,7 @@ index 31edfedf..b4339a5a 100644
  if __name__ == '__main__':
      unittest.main()
 diff --git a/dm/tools/tests/test_validate_game.py b/dm/tools/tests/test_validate_game.py
-index 54ebbf8f..9e1011a9 100644
+index 54ebbf8f5..9e1011a9f 100644
 --- a/dm/tools/tests/test_validate_game.py
 +++ b/dm/tools/tests/test_validate_game.py
 @@ -49,6 +49,21 @@ class Table(unittest.TestCase):
@@ -205,7 +204,7 @@ index 54ebbf8f..9e1011a9 100644
          with tempfile.TemporaryDirectory() as d:
              write(d, 'plain.seed1', 'm', [row('0x1', 'inconclusive', **{'both-fault': 12}), row('0x2', 'unliftable')])
 diff --git a/dm/tools/validate_game.py b/dm/tools/validate_game.py
-index 4eb9e41f..22a9b968 100644
+index 4eb9e41f1..22a9b9682 100644
 --- a/dm/tools/validate_game.py
 +++ b/dm/tools/validate_game.py
 @@ -53,9 +53,9 @@ def _link(src, dst):

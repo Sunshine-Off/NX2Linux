@@ -18,7 +18,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: Prepare the kernel synchronisation calls in C: a native svc hook, Horizon.bind and the loader of libnx2linux_sync, off by default
 Issue: Sunshine-Off/NX2Linux#19
-
 ---
  dm/tools/aot_jit.cpp                |   2 +-
  dm/tools/aot_lift.py                |  10 +++
@@ -35,7 +34,7 @@ Issue: Sunshine-Off/NX2Linux#19
  create mode 100644 dm/tools/tests/test_horizon_sync.py
 
 diff --git a/dm/tools/aot_jit.cpp b/dm/tools/aot_jit.cpp
-index 7e1751fa..a81bfba7 100644
+index 7e1751faf..a81bfba7c 100644
 --- a/dm/tools/aot_jit.cpp
 +++ b/dm/tools/aot_jit.cpp
 @@ -272,7 +272,7 @@ int run_jit(State *st, uint64_t pc, Memory *m, int is_jump, char *err, size_t er
@@ -48,7 +47,7 @@ index 7e1751fa..a81bfba7 100644
              continue;
          }
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index edf5d361..2df4a59d 100644
+index edf5d3611..2df4a59d0 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -521,6 +521,16 @@ class Aot:
@@ -69,7 +68,7 @@ index edf5d361..2df4a59d 100644
  
      def register_import(self, addr, fn, name):
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index afe8a3aa..e9abee6e 100644
+index afe8a3aad..e9abee6e1 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -275,6 +275,25 @@ Memory *__remill_jump(State &st, uint64_t pc, Memory *m) {   // br: a tail call,
@@ -116,7 +115,7 @@ index afe8a3aa..e9abee6e 100644
      for (unsigned i = 0, n = g_nregions.load(); i < n; i++) { const Region &r = g_regions[i]; const uint64_t lo = r.base & ~(PAGE - 1), hi = (r.base + (r.size.load() ? r.size.load() : 1) + PAGE - 1) & ~(PAGE - 1); mmap(nx2_gbase + lo, hi - lo, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0); g_regions[i].size = 0; g_regions[i].host = nullptr; }
      g_nregions.store(0);
 diff --git a/dm/tools/aot_runtime.h b/dm/tools/aot_runtime.h
-index 1f7c670c..b02af8a1 100644
+index 1f7c670cd..b02af8a10 100644
 --- a/dm/tools/aot_runtime.h
 +++ b/dm/tools/aot_runtime.h
 @@ -33,6 +33,12 @@ extern AotFallback aot_fallback;
@@ -133,7 +132,7 @@ index 1f7c670c..b02af8a1 100644
  // (blr, br, or a call from JIT code) runs fn(regs, ctx) with x0..x30 (it writes its answers back there); fn null: the import is unresolved and calling it is an explicit error naming it.
  typedef void (*AotImportFn)(uint64_t *regs, void *ctx);
 diff --git a/dm/tools/horizon_fiber.py b/dm/tools/horizon_fiber.py
-index f6e6ec4a..c96a3619 100644
+index f6e6ec4a7..c96a36199 100644
 --- a/dm/tools/horizon_fiber.py
 +++ b/dm/tools/horizon_fiber.py
 @@ -38,7 +38,7 @@ class Fibers:
@@ -155,7 +154,7 @@ index f6e6ec4a..c96a3619 100644
  
  
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index aa170881..e358f30c 100644
+index aa1708818..e358f30c9 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -74,7 +74,7 @@ class KThread(Obj):
@@ -194,7 +193,7 @@ index aa170881..e358f30c 100644
  
 diff --git a/dm/tools/horizon_sync.py b/dm/tools/horizon_sync.py
 new file mode 100644
-index 00000000..0121e042
+index 000000000..0121e042a
 --- /dev/null
 +++ b/dm/tools/horizon_sync.py
 @@ -0,0 +1,69 @@
@@ -268,7 +267,7 @@ index 00000000..0121e042
 +    n.bind(None)   # the thread that boots the game is the main thread
 +    return n
 diff --git a/dm/tools/tests/test_aot_svc.py b/dm/tools/tests/test_aot_svc.py
-index 4cb53a94..b27a8255 100644
+index 4cb53a946..b27a82551 100644
 --- a/dm/tools/tests/test_aot_svc.py
 +++ b/dm/tools/tests/test_aot_svc.py
 @@ -5,7 +5,7 @@
@@ -366,7 +365,7 @@ index 4cb53a94..b27a8255 100644
      @classmethod
 diff --git a/dm/tools/tests/test_horizon_sync.py b/dm/tools/tests/test_horizon_sync.py
 new file mode 100644
-index 00000000..04bc5e32
+index 000000000..04bc5e32a
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_sync.py
 @@ -0,0 +1,121 @@
@@ -492,7 +491,7 @@ index 00000000..04bc5e32
 +
 +if __name__ == '__main__': unittest.main()
 diff --git a/docs/linux/architecture.md b/docs/linux/architecture.md
-index deb4d466..67238eaf 100644
+index deb4d466b..67238eafc 100644
 --- a/docs/linux/architecture.md
 +++ b/docs/linux/architecture.md
 @@ -31,6 +31,7 @@ The host is a Python program with C libraries. It is not a C program under `dm/h

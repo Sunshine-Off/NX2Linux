@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_module_validate.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 2733e8e..15dc24b 100644
+index 2733e8efe..15dc24bce 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -6,7 +6,7 @@ and a generated table of the functions' addresses, into one shared library that
@@ -123,7 +123,7 @@ index 2733e8e..15dc24b 100644
              if missing: raise LinkError('the runtime does not define: ' + ', '.join(missing) + ' (an instruction class not translated yet)')
              raise LinkError('build failed:\n' + r.stderr[-2000:])
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index 67154af..33a59b9 100644
+index 67154af76..33a59b927 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -98,18 +98,25 @@ def find_functions(img, text_end, symbols, relocs):
@@ -179,7 +179,7 @@ index 67154af..33a59b9 100644
  
 diff --git a/dm/tools/module_validate.py b/dm/tools/module_validate.py
 new file mode 100644
-index 0000000..37e15b1
+index 000000000..37e15b147
 --- /dev/null
 +++ b/dm/tools/module_validate.py
 @@ -0,0 +1,218 @@
@@ -402,7 +402,7 @@ index 0000000..37e15b1
 +
 +if __name__ == '__main__': main()
 diff --git a/dm/tools/tests/test_aot_lift_unit.py b/dm/tools/tests/test_aot_lift_unit.py
-index ac5f1a7..de7ba52 100644
+index ac5f1a72d..de7ba52bc 100644
 --- a/dm/tools/tests/test_aot_lift_unit.py
 +++ b/dm/tools/tests/test_aot_lift_unit.py
 @@ -16,5 +16,11 @@ class MissingSymbols(unittest.TestCase):
@@ -418,7 +418,7 @@ index ac5f1a7..de7ba52 100644
  if __name__ == '__main__':
      unittest.main()
 diff --git a/dm/tools/tests/test_elf_module.py b/dm/tools/tests/test_elf_module.py
-index 078b706..767f4de 100644
+index 078b706dd..767f4def0 100644
 --- a/dm/tools/tests/test_elf_module.py
 +++ b/dm/tools/tests/test_elf_module.py
 @@ -37,6 +37,25 @@ def reference(ms, entry, regs_list):
@@ -449,7 +449,7 @@ index 078b706..767f4de 100644
      def setUpClass(cls):
 diff --git a/dm/tools/tests/test_module_validate.py b/dm/tools/tests/test_module_validate.py
 new file mode 100644
-index 0000000..8a88b2d
+index 000000000..8a88b2d0f
 --- /dev/null
 +++ b/dm/tools/tests/test_module_validate.py
 @@ -0,0 +1,51 @@

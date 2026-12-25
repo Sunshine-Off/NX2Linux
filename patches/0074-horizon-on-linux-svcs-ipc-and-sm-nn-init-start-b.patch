@@ -12,7 +12,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: S7bis, the Linux Horizon layer (SVCs, IPC, sm:, boot order) plus three AOT fixes found booting Xenoblade 2; tests use synthetic code and a fake guest memory, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/aot_lift.py                |  12 +-
  dm/tools/aot_runtime.cpp            |   9 +-
@@ -28,7 +27,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  create mode 100644 dm/tools/tests/test_horizon_hle.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 371ac8d..6cdb5e4 100644
+index 371ac8d06..6cdb5e44f 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -78,6 +78,12 @@ def _disasm(word, address):
@@ -60,7 +59,7 @@ index 371ac8d..6cdb5e4 100644
  
  
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 5586a1c..405942c 100644
+index 5586a1ca6..405942cb8 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -202,6 +202,11 @@ Memory *__remill_missing_block(State &st, uint64_t pc, Memory *m) {
@@ -87,7 +86,7 @@ index 5586a1c..405942c 100644
  void aot_stats_reset() { memset(g_stats, 0, sizeof g_stats); }
  
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index c7d20dc..0c7c48f 100644
+index c7d20dc63..0c7c48f30 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -115,8 +115,8 @@ def find_functions(img, text_end, symbols, relocs):
@@ -103,7 +102,7 @@ index c7d20dc..0c7c48f 100644
          return True
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
 new file mode 100644
-index 0000000..91c53f9
+index 000000000..91c53f963
 --- /dev/null
 +++ b/dm/tools/horizon_hle.py
 @@ -0,0 +1,408 @@
@@ -517,7 +516,7 @@ index 0000000..91c53f9
 +        self.wr(base, out + data)
 diff --git a/dm/tools/horizon_services.py b/dm/tools/horizon_services.py
 new file mode 100644
-index 0000000..838c858
+index 000000000..838c8582c
 --- /dev/null
 +++ b/dm/tools/horizon_services.py
 @@ -0,0 +1,43 @@
@@ -565,7 +564,7 @@ index 0000000..838c858
 +    hz.log_packets = []
 +    hz.missing_services = set()
 diff --git a/dm/tools/tests/test_aot_tailcall.py b/dm/tools/tests/test_aot_tailcall.py
-index 75d20c6..38f5c0b 100644
+index 75d20c65d..38f5c0b5a 100644
 --- a/dm/tools/tests/test_aot_tailcall.py
 +++ b/dm/tools/tests/test_aot_tailcall.py
 @@ -43,5 +43,36 @@ class TailCall(unittest.TestCase):
@@ -606,7 +605,7 @@ index 75d20c6..38f5c0b 100644
  if __name__ == '__main__':
      unittest.main()
 diff --git a/dm/tools/tests/test_elf_module.py b/dm/tools/tests/test_elf_module.py
-index 65c62d0..02dd5de 100644
+index 65c62d08d..02dd5def8 100644
 --- a/dm/tools/tests/test_elf_module.py
 +++ b/dm/tools/tests/test_elf_module.py
 @@ -55,6 +55,22 @@ class Discovery(unittest.TestCase):
@@ -634,7 +633,7 @@ index 65c62d0..02dd5de 100644
      @classmethod
 diff --git a/dm/tools/tests/test_horizon_hle.py b/dm/tools/tests/test_horizon_hle.py
 new file mode 100644
-index 0000000..2d89b19
+index 000000000..2d89b1961
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_hle.py
 @@ -0,0 +1,114 @@
