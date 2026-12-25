@@ -1,6 +1,6 @@
 """frontend/tools/nxbuild.py and frontend/nxbuild.pin (LNPANDY/NX2Apple#1460): the pin's form, the digest checks before anything is bundled (pin, SHA256SUMS,
 MANIFEST.json), the pair nxb and nxkit-host, and a release's SHA256SUMS. No network: zips are made in a temporary folder."""
-import hashlib, importlib.util, io, json, tempfile, unittest, urllib.error, zipfile
+import hashlib, importlib.util, io, json, sys, tempfile, unittest, urllib.error, zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -159,7 +159,7 @@ class Signature(unittest.TestCase):
     def test_the_key_is_the_launchers(self):
         self.assertEqual(nxbuild.public_key(), '9FKs7HGStVtytRbhJN38vwPyBmXjWs70Mn1hqKrug7M=')
 
-    @unittest.skipUnless(nxbuild.shutil.which('swift'), 'needs swift (CryptoKit)')
+    @unittest.skipUnless(sys.platform == 'darwin' and nxbuild.shutil.which('swift'), 'needs macOS with swift (CryptoKit)')   # GitHub's Ubuntu image has a swift without CryptoKit
     def test_a_good_signature_verifies_and_a_changed_file_does_not(self):
         with tempfile.TemporaryDirectory() as t:
             sums, sig = Path(t, 'SHA256SUMS'), Path(t, 'SHA256SUMS.sig')
