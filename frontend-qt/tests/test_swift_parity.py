@@ -1887,7 +1887,7 @@ class ParityWindowTests(unittest.TestCase):
             from nspb_qt import platform_util as pu
             from unittest.mock import patch
             self.assertTrue(hasattr(pu, 'reveal') and callable(pu.reveal))
-            with patch('subprocess.Popen') as mock_popen:
+            with patch('subprocess.Popen') as mock_popen, patch('shutil.which', return_value='/usr/bin/xdg-open'):
                 self.assertTrue(pu.reveal(str(fake_ipa)))
                 self.assertTrue(pu.reveal(str(fake_romfs)))
                 self.assertFalse(pu.reveal(''))

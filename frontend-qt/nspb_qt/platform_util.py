@@ -889,6 +889,12 @@ def reveal(path: str | Path | None) -> bool:
             return True
         except OSError:
             pass
+    elif IS_LINUX and (opener := shutil.which('xdg-open')):
+        try:  # xdg-open cannot select a file, so a file opens its folder
+            subprocess.Popen([opener, str(target.parent if select_item else target)])
+            return True
+        except OSError:
+            pass
 
     try:
         from PySide6.QtCore import QUrl
