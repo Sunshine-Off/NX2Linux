@@ -7,6 +7,7 @@
 
 int nx2gpu_draw(const Nx2Draw *d);
 int nx2gpu_flush(void);
+void nx2gpu_samples_lost(void);
 int nx2gpu_ring_read(uint64_t offset, void *out, uint64_t bytes);
 
 enum { OP_SAMP = 14, OP_IMG, OP_TEXPOOL, OP_SAMPPOOL, OP_MISC, OP_VIEWPORT_F };
@@ -231,7 +232,11 @@ static int seen_before(uint32_t *seen, uint32_t *n, uint32_t b) {   // a binding
     return 0;
 }
 
-static int skip(int why) { st_skip[why]++; return 0; }
+static int skip(int why) {
+    st_skip[why]++;
+    if (why != SK_EMPTY && why != SK_NO_ALPHA) nx2gpu_samples_lost();   // a draw of the game is missing: a report must not take what it covers for hidden
+    return 0;
+}
 
 // The bytes of a range of the game's memory, in place: size limited, an empty range is not an error (the shader reads zeros)
 static int guest_span(uint64_t addr, uint64_t size, uint64_t limit, const uint8_t **out, uint64_t *got) {

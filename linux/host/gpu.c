@@ -64,7 +64,23 @@ static struct {
 
 /* The number of the interface, for horizon_gpu.py (ABI) to check before it opens the device. Raise both when a function or a structure of this library (gpu.c, nvnrec.c, nvnreplay.inc) changes, or what one
  * of them means: a library built before a pull must not go on under the new Python */
-int nx2gpu_abi(void) { return 1; }
+int nx2gpu_abi(void) { return 2; }
+
+/* The samples-passed counter of the queue (nvnCommandBufferResetCounter and ReportCounter with NVN_COUNTER_TYPE_SAMPLES_PASSED): a total that runs from a reset to the reports after it, over as many
+ * passes and submissions as the game puts between them. Occlusion queries count the draws. A query opens outside a render pass, so a reset or a report ends the pass, and it closes with the command
+ * buffer. What was asked is kept in order (events) and worked out when the submission has finished: the results wait in done until nx2gpu_samples_take fetches them.
+ * A game leaves out what a report calls hidden, so 0 is only said when everything was counted: when something was not (a draw the host skipped, a submission that failed, draws from before the counter
+ * was first used), the next report adds SAMPLES_SEEN, about a screen of 1280x720. */
+#define SAMPLE_QUERIES 1024
+#define SAMPLES_SEEN (1u << 20)
+enum { SAMPLES_RESET, SAMPLES_QUERY, SAMPLES_LOST, SAMPLES_REPORT };
+typedef struct { uint64_t kind, value; } SampleEvent;      /* value: the query, or the tag of the report */
+typedef struct { uint64_t tag, samples; } SampleReport;
+static struct {
+    VkQueryPool pool;   /* made when the game first uses the counter: draws are counted from there on */
+    int active /* a query is open in the command buffer */, precise, lost /* something since the last reset or report was not counted */; uint32_t nqueries; uint64_t total;
+    SampleEvent *events; uint32_t nevents, cevents; SampleReport *done; uint32_t ndone, cdone;
+} SC = { .lost = 1 };
 
 const char *nx2gpu_error(void) { return G.err; }
 const char *nx2gpu_name(void) { return G.name; }
@@ -140,6 +156,7 @@ int nx2gpu_open(int prefer_software)
     VkPhysicalDeviceFeatures avail; vkGetPhysicalDeviceFeatures(G.phys, &avail);
     f2.features.samplerAnisotropy = avail.samplerAnisotropy; f2.features.shaderFloat64 = avail.shaderFloat64; f2.features.shaderInt64 = avail.shaderInt64;
     f2.features.fragmentStoresAndAtomics = avail.fragmentStoresAndAtomics; f2.features.vertexPipelineStoresAndAtomics = avail.vertexPipelineStoresAndAtomics;
+    f2.features.occlusionQueryPrecise = avail.occlusionQueryPrecise; SC.precise = avail.occlusionQueryPrecise != 0;   /* without it a query only tells zero from not zero */
     G.wide_lines = avail.wideLines; f2.features.wideLines = avail.wideLines; f2.features.depthClamp = avail.depthClamp; f2.features.independentBlend = avail.independentBlend; f2.features.fillModeNonSolid = avail.fillModeNonSolid; f2.features.geometryShader = avail.geometryShader; f2.features.tessellationShader = avail.tessellationShader;
     f2.features.shaderStorageImageReadWithoutFormat = avail.shaderStorageImageReadWithoutFormat; f2.features.shaderStorageImageWriteWithoutFormat = avail.shaderStorageImageWriteWithoutFormat;
     f2.features.shaderTessellationAndGeometryPointSize = avail.shaderTessellationAndGeometryPointSize; f2.features.largePoints = avail.largePoints; f2.features.multiViewport = avail.multiViewport;
@@ -181,6 +198,7 @@ static int begin(void)
     VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(G.cb, &bi));
     G.recording = 1;
+    if (SC.pool) vkCmdResetQueryPool(G.cb, SC.pool, 0, SAMPLE_QUERIES);
     return 0;
 }
 
@@ -199,11 +217,58 @@ static void end_rendering(void)
     barrier_all();
 }
 
-/* Submits what was recorded and waits for it. wait / signal: the semaphores of a present (acquire, render finished), or NULL */
-static int submit_locked(VkSemaphore wait, VkSemaphore signal)
+/* One event at its place in the order. counted: what the queries of the submission counted, or NULL when that is not known */
+static void samples_apply(SampleEvent e, const uint64_t *counted)
 {
-    if (!G.recording) { G.ring_off = 0; return 0; }
+    switch (e.kind) {
+    case SAMPLES_RESET: SC.total = 0; SC.lost = 0; break;
+    case SAMPLES_QUERY: if (counted) SC.total += counted[e.value]; else SC.lost = 1; break;
+    case SAMPLES_LOST: SC.lost = 1; break;
+    case SAMPLES_REPORT:
+        if (SC.lost) { SC.total += SAMPLES_SEEN; SC.lost = 0; }   /* added to the total: a game that never resets takes the difference of two reports */
+        if (SC.ndone == SC.cdone) { SC.cdone = SC.cdone ? SC.cdone * 2 : 64; SC.done = realloc(SC.done, SC.cdone * sizeof *SC.done); }
+        SC.done[SC.ndone++] = (SampleReport){ e.value, SC.total };
+    }
+}
+
+/* With no query before it that is still to run, an event is worked out at once: nothing has to wait for the GPU */
+static void samples_event(uint64_t kind, uint64_t value)
+{
+    SampleEvent e = { kind, value };
+    if (!SC.nevents && kind != SAMPLES_QUERY) { samples_apply(e, NULL); return; }
+    if (kind == SAMPLES_LOST && SC.events[SC.nevents - 1].kind == SAMPLES_LOST) return;
+    if (SC.nevents == SC.cevents) { SC.cevents = SC.cevents ? SC.cevents * 2 : 64; SC.events = realloc(SC.events, SC.cevents * sizeof *SC.events); }
+    SC.events[SC.nevents++] = e;
+}
+
+/* Counting goes on in the draw about to be recorded (it has a query left: nx2gpu_draw flushes when there is none) */
+static void samples_start(void)
+{
+    if (!SC.pool || SC.active) return;
     end_rendering();
+    samples_event(SAMPLES_QUERY, SC.nqueries);
+    vkCmdBeginQuery(G.cb, SC.pool, SC.nqueries++, SC.precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    SC.active = 1;
+}
+
+static void samples_stop(void)
+{
+    if (!SC.active) return;
+    end_rendering();
+    vkCmdEndQuery(G.cb, SC.pool, SC.nqueries - 1); SC.active = 0;
+}
+
+/* The submission is over: ran, its fence has been waited for (the results are there, reading them does not wait); not ran, nothing its queries counted is known */
+static void samples_resolve(int ran)
+{
+    uint64_t n[SAMPLE_QUERIES];
+    if (SC.nqueries && ran) ran = vkGetQueryPoolResults(G.dev, SC.pool, 0, SC.nqueries, sizeof n, n, sizeof n[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+    for (uint32_t i = 0; i < SC.nevents; i++) samples_apply(SC.events[i], ran ? n : NULL);
+    SC.nevents = SC.nqueries = 0;
+}
+
+static int submit_recorded(VkSemaphore wait, VkSemaphore signal)
+{
     VK(vkEndCommandBuffer(G.cb));
     VkCommandBufferSubmitInfo cbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = G.cb };
     VkSemaphoreSubmitInfo ws = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = wait, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
@@ -214,9 +279,20 @@ static int submit_locked(VkSemaphore wait, VkSemaphore signal)
     VkResult w = vkWaitForFences(G.dev, 1, &G.fence, VK_TRUE, 8000000000ull);
     if (w != VK_SUCCESS) { G.open = 0; return fail(w == VK_TIMEOUT ? "the GPU did not finish in 8 s (hang), device dropped" : "vkWaitForFences", w); }
     VK(vkResetFences(G.dev, 1, &G.fence));
-    VK(vkResetCommandBuffer(G.cb, 0));
-    G.recording = 0; G.ring_off = 0; G.flushes++;
     return 0;
+}
+
+/* Submits what was recorded and waits for it. wait / signal: the semaphores of a present (acquire, render finished), or NULL */
+static int submit_locked(VkSemaphore wait, VkSemaphore signal)
+{
+    if (!G.recording) { G.ring_off = 0; return 0; }
+    end_rendering();
+    samples_stop();
+    int r = submit_recorded(wait, signal);
+    samples_resolve(!r);
+    /* What the driver refused is given up: a closed command buffer takes no more commands, and the next one starts the queries from the first. After a hang the GPU may still be at it, and it stays as it is */
+    if (G.open) { vkResetCommandBuffer(G.cb, 0); G.recording = 0; G.ring_off = 0; G.flushes += !r; }
+    return r;
 }
 
 static int flush_locked(void) { return submit_locked(VK_NULL_HANDLE, VK_NULL_HANDLE); }
@@ -224,6 +300,63 @@ static int flush_locked(void) { return submit_locked(VK_NULL_HANDLE, VK_NULL_HAN
 int nx2gpu_flush(void)
 {
     pthread_mutex_lock(&G.mu); int r = G.open ? flush_locked() : -1; pthread_mutex_unlock(&G.mu); return r;
+}
+
+/* A reset or a report, from the next draw on in a query of its own. -1: this counter cannot count, and the report says so its way (SAMPLES_SEEN) */
+static int samples_point(uint64_t kind, uint64_t tag)
+{
+    int r = 0, counting = G.open && SC.pool;   /* the draws before this point were counted */
+    if (!G.open) { r = -1; if (!G.err[0]) snprintf(G.err, sizeof G.err, "the device is not open"); }
+    else if (!SC.pool) {
+        VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = SAMPLE_QUERIES };
+        VkResult q = vkCreateQueryPool(G.dev, &qi, NULL, &SC.pool);
+        if (q != VK_SUCCESS) { SC.pool = VK_NULL_HANDLE; r = fail("vkCreateQueryPool", q); }
+        else if (G.recording) { end_rendering(); vkCmdResetQueryPool(G.cb, SC.pool, 0, SAMPLE_QUERIES); }
+    }
+    samples_stop();
+    if (!counting && kind == SAMPLES_REPORT) samples_event(SAMPLES_LOST, 0);
+    samples_event(kind, tag);
+    return r;
+}
+
+/* The counter goes back to zero at this point of the commands. 0, or -1 */
+int nx2gpu_samples_reset(void)
+{
+    pthread_mutex_lock(&G.mu); int r = samples_point(SAMPLES_RESET, 0); pthread_mutex_unlock(&G.mu); return r;
+}
+
+/* The counter's value at this point of the commands is asked for under a tag (the guest address it goes to). 0, or -1: it could not be counted, and the answer is there all the same */
+int nx2gpu_samples_report(uint64_t tag)
+{
+    pthread_mutex_lock(&G.mu); int r = samples_point(SAMPLES_REPORT, tag); pthread_mutex_unlock(&G.mu); return r;
+}
+
+/* The game made a draw at this point that was not drawn: what it would have counted is not known */
+void nx2gpu_samples_lost(void)
+{
+    pthread_mutex_lock(&G.mu); samples_event(SAMPLES_LOST, 0); pthread_mutex_unlock(&G.mu);
+}
+
+/* Runs what was recorded when a report waits for it. 1: it did, and waited for the GPU; 0: no report was waiting; -1: the submission failed (its reports have their answers) */
+int nx2gpu_samples_run(void)
+{
+    pthread_mutex_lock(&G.mu);
+    int r = 0;
+    for (uint32_t i = 0; i < SC.nevents && !r; i++) r = SC.events[i].kind == SAMPLES_REPORT;
+    if (r && flush_locked()) r = -1;
+    pthread_mutex_unlock(&G.mu);
+    return r;
+}
+
+/* The reports that have their answer, oldest first, as (tag, samples) pairs: at most cap pairs, the rest stays for the next call. How many */
+int nx2gpu_samples_take(uint64_t *out, uint32_t cap)
+{
+    pthread_mutex_lock(&G.mu);
+    uint32_t n = SC.ndone < cap ? SC.ndone : cap;
+    if (n) { memcpy(out, SC.done, n * sizeof *SC.done); memmove(SC.done, SC.done + n, (SC.ndone - n) * sizeof *SC.done); }
+    SC.ndone -= n;
+    pthread_mutex_unlock(&G.mu);
+    return (int)n;
 }
 
 uint32_t nx2gpu_shader(const void *spv, uint32_t bytes)
@@ -720,7 +853,7 @@ int nx2gpu_draw(const Nx2Draw *d)
         for (uint32_t i = 0; i < d->nstreams; i++) need += d->streams[i].size + 16;
         for (uint32_t i = 0; i < d->nbufs; i++) need += d->bufs[i].size + G.ubo_align;
         if (need > RING_BYTES) { G.skipped++; r = 1; goto out; }
-        if (G.ring_off + need > RING_BYTES && (flush_locked() || begin())) goto out;
+        if ((G.ring_off + need > RING_BYTES || (SC.pool && !SC.active && SC.nqueries == SAMPLE_QUERIES)) && (flush_locked() || begin())) goto out;
     }
     uint64_t vb_off[16]; VkBuffer vbufs[16];
     for (uint32_t i = 0; i < d->nstreams; i++) {
@@ -777,6 +910,8 @@ int nx2gpu_draw(const Nx2Draw *d)
     Pipe *pipe = pipeline_for(d, color_fmt, depth_fmt, topo, &layout);
     if (!pipe) goto out;
 
+    samples_start();
+
     /* the render pass: kept open while consecutive draws share their targets */
     uint64_t rh = fnv(1469598103934665603ull, d->targets, sizeof(Nx2Target) * d->ntargets);
     rh = fnv(rh, &d->depth, sizeof(Nx2Target));
@@ -824,6 +959,7 @@ int nx2gpu_draw(const Nx2Draw *d)
     G.draws++;
     r = 0;
 out:
+    if (r) samples_event(SAMPLES_LOST, 0);
     pthread_mutex_unlock(&G.mu);
     return r;
 }
