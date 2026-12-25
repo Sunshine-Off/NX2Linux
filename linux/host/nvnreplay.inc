@@ -8,6 +8,7 @@
 int nx2gpu_draw(const Nx2Draw *d);
 int nx2gpu_flush(void);
 void nx2gpu_samples_lost(void);
+int nx2gpu_logic_ops(void);
 int nx2gpu_ring_read(uint64_t offset, void *out, uint64_t bytes);
 
 enum { OP_SAMP = 14, OP_IMG, OP_TEXPOOL, OP_SAMPPOOL, OP_MISC, OP_VIEWPORT_F };
@@ -76,7 +77,7 @@ void nx2rep_hook(void (*h)(const Nx2Draw *)) { draw_hook = h; }
 void nx2rep_begin(void) { rstate_reset(); }
 
 // ---- counters, and the skip reasons C itself finds (Python names them: nvn_replay.py SKIPS) ----
-enum { SK_NO_PROGRAM, SK_TARGETS, SK_NO_TARGET, SK_STREAM_UNBOUND, SK_VERTEX_FORMAT, SK_UNREADABLE, SK_INDEX, SK_PRIMITIVE, SK_PATCHES, SK_TESS, SK_BUFFERS, SK_NO_ALPHA, SK_NO_TEXTURE_SLOT, SK_PROG_STATUS, SK_IMAGE_STATUS, SK_TEX_STATUS, SK_EMPTY, SK_POINT_SIZE, SK_N };
+enum { SK_NO_PROGRAM, SK_TARGETS, SK_NO_TARGET, SK_STREAM_UNBOUND, SK_VERTEX_FORMAT, SK_UNREADABLE, SK_INDEX, SK_PRIMITIVE, SK_PATCHES, SK_TESS, SK_BUFFERS, SK_NO_ALPHA, SK_NO_TEXTURE_SLOT, SK_PROG_STATUS, SK_IMAGE_STATUS, SK_TEX_STATUS, SK_EMPTY, SK_POINT_SIZE, SK_LOGIC_OP, SK_N };
 static uint64_t st_draws, st_lib_errors, st_write_backs, st_skip[SK_N], st_prim[32], st_prog_cb, st_img_cb, st_tex_cb, st_fallbacks;
 void nx2rep_stats(uint64_t *out) {
     uint64_t v[] = { st_draws, st_lib_errors, st_write_backs, st_prog_cb, st_img_cb, st_tex_cb, st_fallbacks };
@@ -301,7 +302,7 @@ static int do_draw(const uint64_t *r) {
     if (!have_extent) return skip(SK_NO_TARGET) + 1;
 
     // fixed-function state
-    { uint32_t lop = RS.color >> 8 & 15; d.logic_op = lop != 3 ? lop + 1 : 0; }   // 3: COPY
+    { uint32_t lop = RS.color >> 8 & 15; d.logic_op = lop != 3 ? lop + 1 : 0; if (d.logic_op && !nx2gpu_logic_ops()) st_skip[SK_LOGIC_OP]++; }   // 3: COPY
     for (uint32_t i = 0; i < nrts; i++) {
         uint32_t en = RS.color >> i & 1 & (i < 8), m = RS.chmask >> (4 * i) & 0xF; Nx2Blend *bl = &d.blend[i];
         bl->mask = m;

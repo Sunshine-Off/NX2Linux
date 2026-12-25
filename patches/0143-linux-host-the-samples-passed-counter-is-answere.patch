@@ -6,9 +6,11 @@ Subject: [PATCH] linux/host: the samples-passed counter is answered, so a game
 
 nvnCommandBufferResetCounter and nvnCommandBufferReportCounter were not implemented: a report wrote nothing, the game read 0 in its own memory and took what the query was about for hidden. Xenoblade Chronicles 2 left out the sea of clouds of its opening that way.
 
-The reset and the report of counter type 1 are now commands like the others. The library counts with occlusion queries, and the 16 bytes of each report are written at the end of the submit that holds it, before its fence opens. A report never says 0 for something nobody counted: after a draw the host left out, a submit that failed or a run without a GPU it says that something was seen. sample_waits in the counters of a run is how often a report took a wait for the GPU that nothing else had made.
+The reset and the report of counter type 1 are now commands like the others. The library counts with occlusion queries, and the 16 bytes of each report are written at the end of the submit that holds it: the count, and a time in the unit of the console. An event signalled behind a report in the same submit (BioShock Infinite has one for each query), a fence recorded behind it and the fence of the queue come after the report, and a copy of a report in the same submit copies the new one. A fence recorded in a command buffer was open from its recording on, now it opens when the queue has come to it.
 
-The other counter types still write nothing, and the report of a run now names them. The interface of the GPU library goes to 2.
+A report never says 0 for something nobody counted: after a draw the host left out, a submit that failed or a run without a GPU it says that something was seen, and so does the difference of two reports. An indirect draw whose record is empty counts as an empty draw, unless what should have written the record was left out. sample_waits in the counters of a run says how often a report took a wait for the GPU that nothing else had made: at most one for each submit, and one for each copy of a report.
+
+The other counter types still write nothing, and the report of a run now names them. The interface of the GPU library goes to 4.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
@@ -16,15 +18,16 @@ Upstream-Status: fork-only
 Reason: The NVN replay of the Linux host, which exists only in this fork
 Issue: none (found in a run of Xenoblade Chronicles 2 on Linux)
 ---
- dm/tools/horizon_gpu.py            |  28 +++++++-
- dm/tools/horizon_nvn.py            |  43 +++++++++++-
- dm/tools/nvn_gpu.py                |  28 +++++++-
- dm/tools/tests/test_horizon_gpu.py | 102 +++++++++++++++++++++++++++++
- dm/tools/tests/test_nvn_replay.py  |   1 +
- 5 files changed, 197 insertions(+), 5 deletions(-)
+ dm/tools/horizon_gpu.py            |  36 ++++++++-
+ dm/tools/horizon_nvn.py            |  87 +++++++++++++++++---
+ dm/tools/nvn_gpu.py                |  35 ++++++--
+ dm/tools/tests/test_horizon_gpu.py | 123 ++++++++++++++++++++++++++++-
+ dm/tools/tests/test_horizon_nvn.py | 113 ++++++++++++++++++++++++++
+ dm/tools/tests/test_nvn_replay.py  |  28 ++++++-
+ 6 files changed, 403 insertions(+), 19 deletions(-)
 
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index 0b361b97..54e420b7 100644
+index 0b361b97..7d7e960d 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
 @@ -5,7 +5,7 @@ import os
@@ -32,7 +35,7 @@ index 0b361b97..54e420b7 100644
  from pathlib import Path
  
 -ABI = 1   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
-+ABI = 2   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
++ABI = 4   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
  MAX_TARGETS = 8
  EVENTS = {1: 'quit', 2: 'resize', 3: 'key_down', 4: 'key_up', 5: 'pad_added', 6: 'pad_removed', 7: 'pad_down', 8: 'pad_up', 9: 'pad_axis'}   # as horizon_display.EVENTS
  
@@ -41,11 +44,11 @@ index 0b361b97..54e420b7 100644
          L.nx2gpu_present.argtypes = [C.c_uint32]
          L.nx2gpu_stats.argtypes = [C.POINTER(C.c_uint64)]
 +        L.nx2gpu_samples_report.argtypes = [C.c_uint64]; L.nx2gpu_samples_take.argtypes = [C.POINTER(C.c_uint64), C.c_uint32]
-+        L.nx2gpu_samples_lost.restype = None
++        L.nx2gpu_samples_lost.restype = L.nx2gpu_samples_empty.restype = L.nx2gpu_writes_lost.restype = None
          if L.nx2gpu_open(int(software)): raise GpuError(L.nx2gpu_error().decode())
  
      @property
-@@ -168,6 +170,30 @@ class Gpu:
+@@ -168,6 +170,38 @@ class Gpu:
          if r < 0: raise GpuError(f'draw: {self.lib.nx2gpu_error().decode()}')
          return r
  
@@ -58,6 +61,14 @@ index 0b361b97..54e420b7 100644
 +    def samples_lost(self):
 +        """A draw of the game is left out at this point: a report does not say 0 for it"""
 +        self.lib.nx2gpu_samples_lost()
++
++    def samples_empty(self):
++        """An indirect draw of the game at this point has nothing to draw, says its record in memory: a report counts 0 for it, unless something that could have written the record was left out before (writes_lost, a lost draw)"""
++        self.lib.nx2gpu_samples_empty()
++
++    def writes_lost(self):
++        """A dispatch of the game is left out: what it writes is not in the game's memory"""
++        self.lib.nx2gpu_writes_lost()
 +
 +    def samples_run(self):
 +        """Runs what was recorded when a report waits for it. True: it did, and waited for the GPU"""
@@ -77,10 +88,36 @@ index 0b361b97..54e420b7 100644
          """0: recorded, 1: skipped"""
          r = self.lib.nx2gpu_dispatch(C.byref(d))
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 7798cf46..f101aa80 100644
+index 7798cf46..1bb7ebd8 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
-@@ -142,6 +142,7 @@ class Nvn:
+@@ -4,7 +4,7 @@ What exists: devices and limits (Tegra X1 values), memory pools and buffers over
+ and replay at submit (render targets, clears, copies), and the window whose textures are shown through horizon_display. State objects (nvn_state.py), programs (their shaders hashed
+ and optionally dumped), bindings and the parameters of every draw are recorded and replayed into a DrawCall per draw (Nvn.draw_log, Nvn.draw_sink): the data a Vulkan backend needs. Nothing
+ is rasterized yet: the picture is what the game clears and copies. Anything not implemented answers 0 and is logged once with its name and arguments, never faked as a result the game could act on."""
+-import ctypes, hashlib, json, os, queue, re, struct, threading, time
++import collections, ctypes, hashlib, json, os, queue, re, struct, threading, time
+ from pathlib import Path
+ 
+ import nvn_layout
+@@ -43,6 +43,7 @@ class Nvn:
+         self.draw_by_prim, self.draw_programs = {}, set()
+         self.shader_bytes = {}   # shader key -> (control section, code area)
+         self.gpu = None          # a nvn_gpu.GpuBackend: draws are rendered when it is set
++        self.uncounted = 0       # the samples-passed counter of a run without a GPU backend
+         self.gpu_errors, self.gpu_seconds = 0, 0.0
+         self.gpu_profile = None
+         if os.environ.get('NX2LINUX_GPU_PROFILE'):   # NX2LINUX_GPU_PROFILE=1: where the time of the draws goes (cProfile, printed when the run ends)
+@@ -104,7 +105,7 @@ class Nvn:
+             t0 = time.monotonic(); job = self.jobs.get(); t1 = time.monotonic(); c1 = time.thread_time()
+             self.queue_idle += t1 - t0   # time the queue had nothing to do: the game was not feeding it
+             try:
+-                if job[0] == 'submit': self.run_submit(job[1])
++                if job[0] == 'submit': self.run_submit(job[1], job[2])
+                 elif job[0] == 'present': self.present(job[1], job[2])
+             except Exception as e:
+                 self.hz.log(f'[nvn] queue job {job[0]} failed: {type(e).__name__}: {e}')
+@@ -142,6 +143,7 @@ class Nvn:
              nvn.unimpl[name] = nvn.unimpl.get(name, 0) + 1
              if nvn.unimpl[name] == 1 and nvn.hz.verbose_nvn:
                  nvn.hz.log(f'[nvn] {name} not implemented (x0={r[0]:#x} x1={r[1]:#x} x2={r[2]:#x}); answers 0')
@@ -88,54 +125,114 @@ index 7798cf46..f101aa80 100644
              r[0] = 0
          return f
  
-@@ -164,7 +165,33 @@ class Nvn:
-         """The command lists of one submit, one after the other with one state"""
+@@ -160,11 +162,61 @@ class Nvn:
+     # ---- replay of a submitted command list ----
+     ENCODED = frozenset(('targets', 'program', 'bind_state', 'vattr', 'vstream', 'vbuf', 'ubo', 'ssbo', 'tex', 'samp', 'img', 'texpool', 'samppool', 'viewports', 'scissors', 'misc'))
+ 
+-    def run_submit(self, lists):
+-        """The command lists of one submit, one after the other with one state"""
++    def run_submit(self, lists, fences=None):
++        """The command lists of one submit, one after the other with one state. fences: what arm_fences made of them when the game submitted them"""
          state = {}
          if self.creplay: self.creplay.begin()
 -        for cmds in lists: self.replay(cmds, state)
-+        self.reported = 0   # the samples-passed reports made so far
++        self.told, self.unwritten, self.held, self.fences = 0, [], [], self.arm_fences(lists) if fences is None else fences   # tell(): how many it was given, the addresses of the reports not written yet, what waits for them
 +        try:
 +            for cmds in lists: self.replay(cmds, state)
-+        except Exception:   # the rest of the submit is lost. Its reports are answered all the same: a game that finds what was there before may take it for hidden
-+            left = list(self.reports_in(lists))[self.reported:]
-+            if self.gpu: self.gpu.gpu.samples_lost()
-+            for addr in left: self.samples_report(addr)
++        except Exception:   # the rest of the submit is lost. What it would have told the game is told all the same: a game that finds an old report may take it for hidden, and one that waits for an event waits for ever
++            for c in list(self.tellings(lists))[self.told:]:
++                if c[0] == 'samples_report' and self.gpu: self.gpu.gpu.samples_lost()   # for each: between two of them there may be a draw that was lost, and a game may take their difference
++                self.tell(c)
 +            raise
 +        finally:
-+            if self.gpu and self.reported: self.gpu.samples_write()
++            try: self.publish()
++            finally:
++                for ev in self.fences: ev.set()
 +
-+    def reports_in(self, lists):
-+        """The addresses of the samples-passed reports in these command lists, in the order they are made"""
++    def tellings(self, lists):
++        """The commands of these lists the game learns something from (tell), in the order they run"""
 +        for cmds in lists:
 +            for c in cmds:
-+                if c[0] == 'samples_report': yield c[1]
-+                elif c[0] == 'call': yield from self.reports_in(self.cmdlists.get(h, []) for h in c[1])
++                if c[0] in ('samples_report', 'signal', 'fence_sync'): yield c
++                elif c[0] == 'call': yield from self.tellings(self.cmdlists.get(h, []) for h in c[1])
++
++    def arm_fences(self, lists):
++        """The fences recorded in the lists of a submit are for this submit: from here on a wait for their syncs ends when the queue has come to them. The event of each, in order"""
++        out = collections.deque()
++        for c in self.tellings(lists):
++            if c[0] == 'fence_sync': ev = threading.Event(); out.append(ev); self.get(c[1]).update(event=ev, fenced=True)
++        return out
++
++    def tell(self, c):
++        """A report, an event or a fence at its place in the commands. An event and a fence say that the work before them is done, so they wait for the reports before them (publish), which the GPU has to run for"""
++        self.told += 1
++        if c[0] == 'samples_report': self.samples_report(c[1]); return
++        done = self.fences.popleft().set if c[0] == 'fence_sync' else lambda: self.signal_event(*c[1:])
++        if self.unwritten: self.held.append(done)
++        else: done()
++
++    def publish(self):
++        """The reports made so far are written, then the events and the fences behind them are told, in their order"""
++        held, self.held = self.held, []
++        try:
++            if self.unwritten: self.unwritten = []; self.gpu.samples_write()
++        finally:
++            for done in held: done()
 +
 +    def samples_report(self, addr):
-+        self.reported += 1
-+        if self.gpu: self.gpu.samples_report(addr)
-+        else: self.counter_report(addr, SAMPLES_SEEN)   # no GPU backend: nothing is counted
++        if self.gpu: self.unwritten.append(addr); self.gpu.samples_report(addr)
++        else: self.uncounted += SAMPLES_SEEN; self.counter_report(addr, self.uncounted)   # no GPU backend: nothing is counted, and the difference of two reports is not 0 either
 +
 +    def counter_report(self, addr, value):
-+        """Writes a counter's report (NVNcounterData: the value, a time). False when the memory is not there"""
-+        try: self.hz.wr(addr, struct.pack('<QQ', value, time.monotonic_ns())); return True
++        """Writes a counter's report (NVNcounterData: the value, a time in ticks of 614.4 MHz, as dm/gfx/nvn/nvn_timestamp.h). False when the memory is not there"""
++        try: self.hz.wr(addr, struct.pack('<QQ', value, time.monotonic_ns() * 384 // 625)); return True
 +        except AssertionError: return False
  
      def replay(self, cmds, state):
          cr = self.creplay
-@@ -211,6 +238,11 @@ class Nvn:
+@@ -210,7 +262,12 @@ class Nvn:
+                 t = ('tex', {(stage, first + i): h for i, h in enumerate(hs)})
                  if cr: cr.apply_python(t)
                  self.apply_state(state, t)
-             elif op == 'signal': self.signal_event(*c[1:])
+-            elif op == 'signal': self.signal_event(*c[1:])
++            elif op in ('samples_report', 'signal', 'fence_sync'): self.tell(c)
 +            elif op == 'samples_reset':
++                self.uncounted = 0
 +                if self.gpu: self.gpu.samples_reset()
-+            elif op == 'samples_report': self.samples_report(c[1])
 +            elif op == 'samples_lost':
 +                if self.gpu: self.gpu.gpu.samples_lost()
              elif op == 'copy': self.copy(state, c[1])
              elif op != 'cstream': self.apply_state(state, c)
  
-@@ -702,6 +734,15 @@ IMPL['nvnCommandBufferClearColorui'] = IMPL['nvnCommandBufferClearColori']
+@@ -315,6 +372,7 @@ class Nvn:
+         """A copy command at submit. Buffer to buffer moves bytes in the game's memory; the texture ones go to the GPU backend when there is one"""
+         self.stats['copies'] += 1
+         if c['kind'] == 'b2b':
++            if self.unwritten and any(a < e + c['size'] and e < a + 16 for e in (c['src'], c['dst']) if e < max(self.unwritten) + 16 and e + c['size'] > min(self.unwritten) for a in self.unwritten): self.publish()   # a report this submit makes is copied, or copied over: it is written first
+             try: self.hz.wr(c['dst'], self.hz.rd(c['src'], c['size']))
+             except AssertionError: self.stats['copy_failed'] = self.stats.get('copy_failed', 0) + 1
+         elif self.gpu:
+@@ -341,8 +399,8 @@ class Nvn:
+         e = self.o.get(ev_ptr)
+         if not e: return
+         a = self.pool_addr(e['pool'], e['off'])
+-        cur = self.hz.rd32(a)
+-        self.hz.wr32(a, (cur + value) & M32 if mode == 1 else value)
++        try: self.hz.wr32(a, (self.hz.rd32(a) + value) & M32 if mode == 1 else value)
++        except AssertionError: self.stats['signal_failed'] = self.stats.get('signal_failed', 0) + 1   # memory that is not there: what comes after it is told all the same
+ 
+     def present(self, win_ptr, index):
+         w = self.o.get(win_ptr)
+@@ -647,7 +705,7 @@ def _(n, r):
+     handles = struct.unpack(f'<{count}Q', n.hz.rd(r[2], 8 * count)) if count else ()
+     n.stats['submits'] += 1
+     lists = [n.cmdlists.get(h, []) for h in handles]
+-    if n.jobs is not None: n.enqueue('submit', lists); return
++    if n.jobs is not None: n.enqueue('submit', lists, n.arm_fences(lists)); return
+     n.run_submit(lists)
+ 
+ 
+@@ -702,8 +760,17 @@ IMPL['nvnCommandBufferClearColorui'] = IMPL['nvnCommandBufferClearColori']
  def _(n, r): rec(n, r, 'cleartex', r[1], struct.unpack('<4f', n.hz.rd(r[4], 16)), r[5] & M32)
  @nvn('nvnCommandBufferSignalEvent')
  def _(n, r): rec(n, r, 'signal', r[1], r[2] & M32, r[5] & M32)
@@ -149,10 +246,13 @@ index 7798cf46..f101aa80 100644
 +    if r[1] & M32 == COUNTER_SAMPLES_PASSED: rec(n, r, 'samples_report', r[2])
 +    else: k = f'nvnCommandBufferReportCounter of counter type {r[1] & M32}'; n.unimpl[k] = n.unimpl.get(k, 0) + 1   # nothing is written: the report of a run names the types a game asked for
  @nvn('nvnCommandBufferFenceSync')
- def _(n, r): n.get(r[1])['fenced'] = True
+-def _(n, r): n.get(r[1])['fenced'] = True
++def _(n, r): n.get(r[1])['fenced'] = True; rec(n, r, 'fence_sync', r[1])   # a wait before the submit finds nothing to wait for, the submit arms it (arm_fences)
  # ---- programs: the shaders a program is given are hashed (and dumped on request); the Maxwell code is what a SPIR-V translator will read ----
+ SHADER_CONTROL_SIZE = 0x880
+ SHADER_CODE_SIZE_AT, SHADER_OWN_LENGTH_AT = 0x704, 0x20   # offsets in the control section, as engine/dm/gfx/nvn/hle_nvn.c keys_hash reads them
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index 4d307064..7efee3c2 100644
+index 4d307064..36ca0821 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -398,6 +398,26 @@ class GpuBackend:
@@ -173,7 +273,7 @@ index 4d307064..7efee3c2 100644
 +        except hg.GpuError as e: self.uncounted(e)
 +
 +    def samples_write(self):
-+        """The reports of a submit go to the game's memory, before anything can tell the game that the submit has run. sample_waits: how often that took a wait for the GPU that nothing else had made"""
++        """The reports made so far go to the game's memory. sample_waits: how often that took a wait for the GPU that nothing else had made"""
 +        try: self.stats['sample_waits'] = self.stats.get('sample_waits', 0) + self.gpu.samples_run()
 +        except hg.GpuError as e: self.uncounted(e)
 +        for addr, samples in self.gpu.samples_take():
@@ -194,6 +294,15 @@ index 4d307064..7efee3c2 100644
  
      def copy_guarded(self, state, c):
          try: self.copy(state, c)
+@@ -500,7 +521,7 @@ class GpuBackend:
+         self.target_draws[rts[0]] = self.target_draws.get(rts[0], 0) + 1
+ 
+     def resolve_indirect(self, call):
+-        """An indirect draw with the record it points to read from the game's memory now (a record a GPU pass wrote is not there: that draw is skipped as zero-sized)"""
++        """An indirect draw with the record it points to read from the game's memory now (what a shader wrote was put there after its draw or dispatch: write_back)"""
+         try:
+             if call['kind'] == 'arrays_indirect':
+                 count, inst, first, base_inst = struct.unpack('<4I', self.nvn.hz.rd(call['indirect'], 16))
 @@ -514,7 +535,7 @@ class GpuBackend:
          try:
              im = self.image_of(ptr, target=True)
@@ -207,15 +316,41 @@ index 4d307064..7efee3c2 100644
          if call['kind'] == 'texture': return self.draw_texture(state, call)
          if call['kind'] in ('arrays_indirect', 'elements_indirect'):
              call = self.resolve_indirect(call)
-+            if not call['count'] or not call['instances']: gpu.samples_lost()   # empty, or a record that is not there
++            if not call['count'] or not call['instances']: gpu.samples_empty(); self.skip('empty draw'); return
          prog = state.get('program')
          if not prog: raise Skip('no program')
          by_stage = {}
+@@ -855,7 +877,7 @@ class GpuBackend:
+         self.gpu.flush()
+         for i, addr, size in writeback:
+             try: self.nvn.hz.wr(addr, self.gpu.ring_read(d.bufs[i].ring_offset, size))
+-            except (AssertionError, hg.GpuError): self.count('write back failed')
++            except (AssertionError, hg.GpuError): self.gpu.writes_lost(); self.count('write back failed')
+         self.stats['write_backs'] = self.stats.get('write_backs', 0) + 1
+         by = self.stats.setdefault('write_back_by', {}); k = f'{tag} {[(i, n) for i, a, n in writeback][:3]}'   # which shaders force a flush, and how big their buffers are (at most 64 kinds are kept)
+         if k in by or len(by) < 64: by[k] = by.get(k, 0) + 1
+@@ -871,7 +893,8 @@ class GpuBackend:
+ 
+     def dispatch(self, state, call):
+         try: self._dispatch(state, call)
+-        except Skip as e: self.skip(str(e))
++        except Skip as e: self.gpu.writes_lost(); self.skip(str(e))
++        except Exception: self.gpu.writes_lost(); raise
+ 
+     def _dispatch(self, state, call):
+         n = self.nvn
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index 8b52d027..54cdd56b 100644
+index 8b52d027..b091adc4 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
-@@ -468,6 +468,108 @@ class Gpu(unittest.TestCase):
+@@ -1,5 +1,5 @@
+ """horizon_gpu.py: a draw recorded through libnx2linux_gpu.so (headless Vulkan) reaches the image, and block-linear data comes out linear. Skipped without the library, glslc or a Vulkan 1.3 device."""
+-import ctypes, os, shutil, struct, subprocess, sys, tempfile, unittest
++import ctypes, os, shutil, struct, subprocess, sys, tempfile, time, unittest
+ from pathlib import Path
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+@@ -468,6 +468,127 @@ class Gpu(unittest.TestCase):
              win.present_image(img)
          self.assertEqual(win.frames, 3)
          self.assertIsInstance(win.events(), list)
@@ -225,11 +360,12 @@ index 8b52d027..54cdd56b 100644
 +        self.assertEqual(g.samples_take(), [(1, 4096 + 2048)])
 +
 +    def cover_draw(self, image, scissor=(0, 0, 64, 64), depth=0, depth_func=1):
-+        """A draw over the whole 64x64 image, z = 0, inside a scissor rectangle"""
++        """A draw over the whole 64x64 image, z = 0, inside a scissor rectangle. All of them have the same two shaders"""
 +        g = self.gpu
++        if 'cover_shaders' not in type(self).__dict__: type(self).cover_shaders = g.shader(spirv(VERT, 'vert')), g.shader(spirv(FRAG, 'frag'))
 +        verts = struct.pack('<18f', -1, -1, 1, 0, 0, 1, 3, -1, 1, 0, 0, 1, -1, 3, 1, 0, 0, 1)
 +        keep = ctypes.create_string_buffer(verts); tint = ctypes.create_string_buffer(struct.pack('<4f', 1, 1, 1, 1))
-+        d = hg.Draw(); d.vs, d.ps, d.ntargets = g.shader(spirv(VERT, 'vert')), g.shader(spirv(FRAG, 'frag')), 1; d.targets[0].image = image; d.depth.image = depth
++        d = hg.Draw(); (d.vs, d.ps), d.ntargets = self.cover_shaders, 1; d.targets[0].image = image; d.depth.image = depth
 +        d.nattrs = 2; d.attrs[0] = hg.Attr(0, 0, 103, 0); d.attrs[1] = hg.Attr(1, 0, 109, 8)
 +        d.nstreams = 1; d.streams[0] = hg.Stream(0, 24, 0, 0, ctypes.addressof(keep), len(verts))
 +        d.topology, d.count, d.instances = 4, 3, 1
@@ -286,6 +422,24 @@ index 8b52d027..54cdd56b 100644
 +        self.assertEqual(n.unimpl, {'nvnCommandBufferReportCounter of counter type 0': 1})
 +        self.assertEqual((b.stats['sample_reports'], b.stats['sample_waits']), (1, 1))
 +
++    def test_a_thread_that_polls_an_event_or_a_fence_finds_the_report_before_it(self):
++        """BioShock Infinite signals an event behind each query and reads the report when it sees the event. The queue runs on its own thread, as in a run"""
++        hz, n, b, call, cb, submit = self.counting(); import horizon_nvn as hn
++        POOL, BUILDER, EVENT, SYNC = 0x9400, 0x9500, 0x9600, 0x9700
++        n.o[POOL] = hn.Obj(kind='pool', mem=0x8000)
++        call('nvnEventBuilderSetDefaults', BUILDER); call('nvnEventBuilderSetStorage', BUILDER, POOL, 0); call('nvnEventInitialize', EVENT, BUILDER); call('nvnSyncInitialize', SYNC, 0)
++        n.start_worker(); end = time.monotonic() + 60
++        for name, record, done in (('event', lambda: call('nvnCommandBufferSignalEvent', cb, EVENT, 0, 0, 0, 1), lambda: call('nvnEventGetValue', EVENT) == 1),
++                                   ('fence', lambda: call('nvnCommandBufferFenceSync', cb, SYNC, 0, 0), lambda: call('nvnSyncWait', SYNC, 0) != hn.SYNC_TIMEOUT)):
++            read = []
++            for i in range(100):
++                hz.wr(0x5000, bytes(16)); hz.wr(0x8000, bytes(4))
++                call('nvnCommandBufferBeginRecording', cb); call('nvnCommandBufferResetCounter', cb, 1); call('nvnCommandBufferDrawArrays', cb, 4, 0, 32); call('nvnCommandBufferReportCounter', cb, 1, 0x5000); record()
++                submit()
++                while not done() and time.monotonic() < end: time.sleep(0)
++                read.append(struct.unpack('<Q', hz.rd(0x5000, 8))[0]); n.drain()
++            self.assertEqual(read, [2048] * 100, name)
++
 +    def test_a_fence_opens_after_the_reports_before_it(self):
 +        """On the queue's own thread, as in a run: a game that waits for the fence of a submit reads its reports, over an image freed in the middle and a present"""
 +        hz, n, b, call, cb, submit = self.counting(); n.start_worker()
@@ -317,22 +471,193 @@ index 8b52d027..54cdd56b 100644
 +        call('nvnCommandBufferResetCounter', cb, 1); call('nvnCommandBufferDrawArrays', cb, 4, 0, 32); call('nvnCommandBufferReportCounter', cb, 1, 0x5000)
 +        call('nvnCommandBufferClearTexture', cb, 0x9000, 0, 0, 0x6000, 15); call('nvnCommandBufferReportCounter', cb, 1, 0x5010); call('nvnCommandBufferReportCounter', cb, 1, 0x5020)
 +        with self.assertRaises(RuntimeError): submit()
-+        self.assertEqual([struct.unpack('<Q', hz.rd(a, 8))[0] for a in (0x5000, 0x5010, 0x5020)], [2048, 2048 + SEEN, 2048 + SEEN])
++        self.assertEqual([struct.unpack('<Q', hz.rd(a, 8))[0] for a in (0x5000, 0x5010, 0x5020)], [2048, 2048 + SEEN, 2048 + 2 * SEEN])   # for each: a game that takes the difference of two must not read 0
 +        hz, n, b, call, cb, submit = self.counting(); n.gpu = None   # nothing draws
 +        call('nvnCommandBufferResetCounter', cb, 1); call('nvnCommandBufferReportCounter', cb, 1, 0x5000); submit()
 +        self.assertEqual(struct.unpack('<Q', hz.rd(0x5000, 8))[0], SEEN)
  
      def test_a_view_swizzle_swaps_channels(self):
          g = self.gpu
+diff --git a/dm/tools/tests/test_horizon_nvn.py b/dm/tools/tests/test_horizon_nvn.py
+index 7dd5b59e..f183c9db 100644
+--- a/dm/tools/tests/test_horizon_nvn.py
++++ b/dm/tools/tests/test_horizon_nvn.py
+@@ -144,6 +144,21 @@ class AsyncQueue(unittest.TestCase):
+     def test_a_sync_never_fenced_times_out_at_once(self):
+         self.assertEqual(call(self.n, 'nvnSyncWait', 0x16000, 5_000_000_000), hn.SYNC_TIMEOUT)
+ 
++    def test_a_fence_recorded_in_a_command_buffer_opens_when_the_queue_comes_to_it(self):
++        import threading
++        sync, gate, orig = 0x16000, threading.Event(), self.n.replay
++        self.n.replay = lambda cmds, state: (gate.wait(5), orig(cmds, state))   # the queue is held before each list
++        call(self.n, 'nvnSyncInitialize', sync, 0); self.n.start_worker()
++        call(self.n, 'nvnCommandBufferFenceSync', CB, sync, 0, 0)
++        self.assertEqual(call(self.n, 'nvnSyncWait', sync, 0), hn.SYNC_ALREADY_SIGNALED)   # no submit holds it yet: there is nothing to wait for
++        h = call(self.n, 'nvnCommandBufferEndRecording', CB)
++        call(self.n, 'nvnCommandBufferBeginRecording', CB); self.hz.wr(0x13000, struct.pack('<Q', h)); call(self.n, 'nvnCommandBufferCallCommands', CB, 1, 0x13000)   # inside a list the submitted one calls
++        self.hz.wr(0x13000, struct.pack('<Q', call(self.n, 'nvnCommandBufferEndRecording', CB)))
++        for _ in range(2):   # the same commands twice: each submit is waited for
++            gate.clear(); call(self.n, 'nvnQueueSubmitCommands', QUEUE, 1, 0x13000)
++            self.assertEqual(call(self.n, 'nvnSyncWait', sync, 1_000_000), hn.SYNC_TIMEOUT)
++            gate.set(); self.assertIn(call(self.n, 'nvnSyncWait', sync, 5_000_000_000), (hn.SYNC_ALREADY_SIGNALED, hn.SYNC_CONDITION_SATISFIED))
++
+     def test_finish_waits_for_everything_submitted(self):
+         done = []
+         self.n.replay = lambda cmds, state: (__import__('time').sleep(0.05), done.append(1))
+@@ -153,5 +168,103 @@ class AsyncQueue(unittest.TestCase):
+         self.assertEqual(done, [1])
+ 
+ 
++class Told(unittest.TestCase):
++    """What a submit tells the game, in which order: the reports of the samples-passed counter are written when the GPU has run, and nothing that says that the work is done may come before them"""
++    EVENT, SYNC, OLD = 0x8000, 0x16000, b'\xAA' * 16
++
++    class Gpu:
++        """A backend that counts 100 for each draw, and like the real one answers its reports in samples_write"""
++        def __init__(self, n): self.n, self.gpu, self.total, self.asked, self.writes = n, self, 0, [], 0
++        def draw(self, state, call): self.total += 100
++        def samples_reset(self): self.total = 0
++        def samples_lost(self): self.total += hn.SAMPLES_SEEN
++        def samples_report(self, addr): self.asked.append((addr, self.total))
++        def samples_write(self):
++            self.writes += 1
++            for addr, v in self.asked: self.n.counter_report(addr, v)
++            self.asked = []
++
++    def setUp(self):
++        self.hz = FakeHz(); self.n = hn.Nvn(self.hz); self.n.gpu = self.gpu = self.Gpu(self.n)
++        self.n.o[0x9400] = hn.Obj(kind='pool', mem=self.EVENT)
++        for i in range(3): self.call('nvnEventBuilderSetStorage', 0x9500, 0x9400, 4 * i); self.call('nvnEventInitialize', 0x9600 + 0x100 * i, 0x9500)
++        self.call('nvnSyncInitialize', self.SYNC, 0)
++        self.call('nvnCommandBufferInitialize', CB); self.call('nvnCommandBufferBeginRecording', CB)
++        self.hz.wr(0x5000, self.OLD * 4)
++        self.seen, wr = [], self.hz.wr   # at each write of the submit: where, the reports in memory, and whether the fence is open
++        def watched(a, d): wr(a, d); self.seen.append((a, [self.value(0x5000 + 16 * i) for i in range(4)], self.open()))
++        self.watch = lambda: setattr(self.hz, 'wr', watched)
++
++    def call(self, name, *args): return call(self.n, name, *args)
++    def open(self): ev = self.n.o[self.SYNC].get('event'); return bool(ev and ev.is_set())
++    def value(self, a): v, = struct.unpack('<Q', self.hz.rd(a, 8)); return None if self.hz.rd(a, 8) == self.OLD[:8] else v
++    def draw(self): self.call('nvnCommandBufferDrawArrays', CB, 4, 0, 3)
++    def report(self, i): self.call('nvnCommandBufferReportCounter', CB, 1, 0x5000 + 16 * i)
++    def signal(self, i, mode=0, value=1): self.call('nvnCommandBufferSignalEvent', CB, 0x9600 + 0x100 * i, mode, 0, 0, value)
++
++    def submit(self):
++        self.hz.wr(0x13000, struct.pack('<Q', self.call('nvnCommandBufferEndRecording', CB))); self.watch()
++        self.call('nvnQueueSubmitCommands', QUEUE, 1, 0x13000)
++
++    def test_events_and_fences_come_after_the_reports_before_them_and_in_their_order(self):
++        self.call('nvnCommandBufferResetCounter', CB, 1)
++        self.signal(0); self.draw(); self.report(0); self.signal(1); self.signal(1, 1, 4); self.draw(); self.report(1); self.call('nvnCommandBufferFenceSync', CB, self.SYNC, 0, 0); self.signal(2)
++        self.submit()
++        both = [100, 200, None, None]
++        self.assertEqual(self.seen, [(0x8000, [None] * 4, False),                                              # no report before it: told at once
++                                     (0x5000, [100, None, None, None], False), (0x5010, both, False),
++                                     (0x8004, both, False), (0x8004, both, False), (0x8008, both, True)])      # in the order of the commands, the fence between the last two
++        self.assertEqual(self.hz.rd32(0x8004), 5)
++        self.assertEqual(self.gpu.writes, 1)   # one wait for the GPU, whatever the number of events
++
++    def test_a_copy_of_a_report_the_submit_makes_copies_the_new_one(self):
++        self.draw(); self.report(0); self.report(1)
++        self.call('nvnCommandBufferCopyBufferToBuffer', CB, 0x5020, 0x7000, 16, 0); self.call('nvnCommandBufferCopyBufferToBuffer', CB, 0x4FF0, 0x7010, 16, 0)   # beside them: nothing to wait for
++        self.signal(0); self.call('nvnCommandBufferCopyBufferToBuffer', CB, 0x5000, 0x7100, 32, 0); self.signal(1)
++        self.draw(); self.report(2); self.call('nvnCommandBufferCopyBufferToBuffer', CB, 0x7010, 0x5020, 16, 0)   # over a report: what comes last stays
++        self.submit()
++        self.assertEqual([self.value(a) for a in (0x5000, 0x5010, 0x7100, 0x7110, 0x5020)], [100, 100, 100, 100, 0]); self.assertEqual(self.hz.rd(0x7000, 16), self.OLD)
++        self.assertEqual([a for a, *_ in self.seen], [0x7000, 0x7010, 0x5000, 0x5010, 0x8000, 0x7100, 0x8004, 0x5020, 0x5020])
++        self.assertEqual(self.gpu.writes, 2)
++
++    def test_a_submit_that_stops_half_way_tells_the_rest(self):
++        def broken(*_): raise RuntimeError('no')
++        self.gpu.clear = broken
++        self.draw(); self.report(0); self.signal(0); self.call('nvnCommandBufferClearTexture', CB, 0x9000, 0, 0, 0x6000, 15)
++        self.report(1); self.draw(); self.report(2); self.signal(1); self.call('nvnCommandBufferFenceSync', CB, self.SYNC, 0, 0); self.report(3)
++        with self.assertRaises(RuntimeError): self.submit()
++        n = hn.SAMPLES_SEEN
++        self.assertEqual([self.value(0x5000 + 16 * i) for i in range(4)], [100, 100 + n, 100 + 2 * n, 100 + 3 * n])   # the end of a query minus its beginning is not 0 either
++        self.assertEqual([self.hz.rd32(0x8000 + 4 * i) for i in range(3)], [1, 1, 0])
++        self.assertTrue(self.open())
++
++    def test_a_fence_opens_whatever_fails(self):
++        def broken(*_): raise RuntimeError('no')
++        for what in ('samples_report', 'samples_write'):
++            self.setUp(); setattr(self.gpu, what, broken)
++            self.report(0); self.report(1); self.call('nvnCommandBufferFenceSync', CB, self.SYNC, 0, 0)
++            with self.assertRaises(RuntimeError): self.submit()
++            self.assertTrue(self.open(), what)
++
++    def test_an_event_in_memory_that_is_not_there_holds_nothing_back(self):
++        self.report(0); self.signal(0); self.signal(1); self.call('nvnCommandBufferFenceSync', CB, self.SYNC, 0, 0)
++        def wr32(a, v):
++            if a == 0x8000: raise AssertionError
++            self.hz.wr(a, struct.pack('<I', v))
++        self.hz.wr32 = wr32; self.submit()
++        self.assertEqual((self.hz.rd32(0x8004), self.open(), self.n.stats['signal_failed']), (1, True, 1))
++
++    def test_the_time_of_a_report_is_in_ticks_of_the_consoles_gpu(self):
++        t0 = self.call('nvnDeviceGetCurrentTimestampInNanoseconds', 0)
++        self.report(0); self.submit()
++        ticks, = struct.unpack('<Q', self.hz.rd(0x5008, 8))
++        self.assertTrue(t0 - 2 <= ticks * 625 // 384 <= self.call('nvnDeviceGetCurrentTimestampInNanoseconds', 0))   # 614.4 MHz, from the same zero as the clock the game can ask
++
++    def test_without_a_gpu_two_reports_differ(self):
++        self.n.gpu = None
++        self.call('nvnCommandBufferResetCounter', CB, 1); self.report(0); self.draw(); self.report(1); self.call('nvnCommandBufferResetCounter', CB, 1); self.report(2); self.signal(0); self.submit()
++        self.assertEqual([self.value(0x5000 + 16 * i) for i in range(3)], [hn.SAMPLES_SEEN, 2 * hn.SAMPLES_SEEN, hn.SAMPLES_SEEN]); self.assertEqual(self.hz.rd32(0x8000), 1)
++
++
+ if __name__ == '__main__':
+     unittest.main()
 diff --git a/dm/tools/tests/test_nvn_replay.py b/dm/tools/tests/test_nvn_replay.py
-index 30bdaaad..951922ef 100644
+index 30bdaaad..42abbe9e 100644
 --- a/dm/tools/tests/test_nvn_replay.py
 +++ b/dm/tools/tests/test_nvn_replay.py
-@@ -44,6 +44,7 @@ class FakeGpu:
+@@ -36,7 +36,7 @@ class FakeHz:
+ 
+ class FakeGpu:
+     """The library's images, by name and size only: refuses when `why` is set. during: called once inside image(), where the real call lets the other threads run"""
+-    def __init__(self): self.asked, self.size, self.freed, self.why, self.during, self.uploads = 0, {}, [], None, None, []
++    def __init__(self): self.asked, self.size, self.freed, self.why, self.during, self.uploads, self.counter = 0, {}, [], None, None, [], []
+     def image(self, w, h, fmt, depth=1, layers=1, levels=1, kind=0):
+         self.asked += 1
+         if self.why: raise hg.GpuError(f'image {w}x{h}x{depth} layers {layers} levels {levels} format {fmt}: {self.why}')
+@@ -44,6 +44,10 @@ class FakeGpu:
          if f: f()
          self.size[self.asked] = (w, h); return self.asked
      def image_free(self, i): self.freed.append(i)
-+    def samples_lost(self): pass
++    def samples_lost(self): self.counter.append('lost')
++    def samples_empty(self): self.counter.append('empty')
++    def writes_lost(self): self.counter.append('writes lost')
++    def flush(self): pass
      def deswizzle(self, raw, row_bytes, rows, *a): return bytes(row_bytes * rows)
      def upload(self, i, pixels, w, h, *a, **k): self.uploads.append(((w, h), self.size[i]))
      def clear_color(self, i, *a, **k):
+@@ -207,6 +211,28 @@ class Callbacks(unittest.TestCase):
+         self.assertEqual(self.game.n.stats['clears'], 3)
+         self.assertEqual(self.game.b.stats['skipped']['clear: image memory: VkResult -2'], 2)
+ 
++    def test_an_indirect_draw_with_an_empty_record_is_an_empty_draw(self):
++        """What a culling shader writes for something hidden, 0 vertices or 0 instances: the samples-passed counter is told that it is empty, not that a draw was lost"""
++        b, hz = self.game.b, self.game.hz
++        record = {}; hz.rd = lambda a, n: struct.pack('<5I', *record[a])[:n] if a in record else hz.nothing(); hz.nothing = lambda: (_ for _ in ()).throw(AssertionError('not mapped'))
++        record[0x100], record[0x200], record[0x300] = (3, 0, 0, 0, 0), (0, 1, 0, 0, 0), (3, 1, 0, 0, 0)
++        for kind in ('arrays_indirect', 'elements_indirect'):
++            for at in (0x100, 0x200): b.draw({}, dict(kind=kind, prim=4, indirect=at, index_type=1, index_buffer=0))
++        self.assertEqual((self.gpu.counter, b.stats['skipped']), (['empty'] * 4, {'empty draw': 4}))
++        self.gpu.counter.clear()
++        for at in (0x300, 0x400): b.draw({}, dict(kind='arrays_indirect', prim=4, indirect=at))   # one that draws, with no program for it, and a record that is not there
++        self.assertEqual((self.gpu.counter, b.stats['skipped']), (['lost'] * 2, {'empty draw': 4, 'no program': 1, 'indirect record unreadable': 1}))
++
++    def test_what_a_shader_should_have_written_is_known_to_be_missing(self):
++        """A dispatch that is left out may be the one that writes the records of the indirect draws after it: then an empty record says nothing"""
++        b = self.game.b
++        b.dispatch({}, dict(groups=(1, 1, 1))); self.assertEqual(self.gpu.counter, ['writes lost'])   # no program
++        def failed(*_): raise hg.GpuError('dispatch: no')
++        b._dispatch = failed
++        with self.assertRaises(hg.GpuError): b.dispatch({}, dict(groups=(1, 1, 1)))
++        self.gpu.ring_read = failed; self.game.hz.wr = failed; b.write_back(hg.Draw(), [(0, 0x1000, 16)])
++        self.assertEqual(self.gpu.counter, ['writes lost'] * 3)
++
+     def test_the_image_of_a_texture_without_storage_is_freed_when_its_address_is_used_again(self):
+         self.game.texture(TARGET, 64, 32); first = self.game.b.image_of(TARGET, target=True)['id']
+         self.game.texture(TARGET, 64, 32)

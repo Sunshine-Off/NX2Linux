@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vulkan/vulkan.h>
 
 int nx2gpu_open(int prefer_software);
@@ -17,10 +19,13 @@ uint32_t nx2gpu_image(uint32_t w, uint32_t h, uint32_t depth, uint32_t layers, u
 void nx2gpu_image_free(uint32_t id);
 int nx2gpu_clear_color(uint32_t id, const float *rgba, uint32_t level, uint32_t nlevels, uint32_t layer, uint32_t nlayers);
 int nx2gpu_draw(const Nx2Draw *d);
+int nx2gpu_dispatch(Nx2Dispatch *d);
 int nx2gpu_flush(void);
 int nx2gpu_samples_reset(void);
 int nx2gpu_samples_report(uint64_t tag);
 void nx2gpu_samples_lost(void);
+void nx2gpu_samples_empty(void);
+void nx2gpu_writes_lost(void);
 int nx2gpu_samples_run(void);
 int nx2gpu_samples_take(uint64_t *out, uint32_t cap);
 
@@ -38,18 +43,44 @@ static int failures;
 enum { RGBA8 = 37, SIZE = 8, TRIANGLES = 4, SEEN = 1 << 20, OP_PROGRAM = 7, OP_DRAW = 11, OP_TARGETS = 12 /* nvnrec.c */ };
 static uint32_t vs, ps, target;
 
-/* The library's calls to Vulkan come through here (the executable's symbols win). pool_result, submit_result, wait_result: what the next calls answer instead of the driver.
- * A query must open and close in one command buffer, and outside the render passes. pass_open follows the last render pass, open_queries the queries */
-static VkResult pool_result, submit_result, wait_result, results_result; static int submits, open_queries, pass_open, misplaced; static VkQueryResultFlags results_flags;
+/* The library's calls to Vulkan come through here (the executable's symbols win). pool_result, submit_result, wait_result, results_result: what the next calls answer instead of the driver.
+ * RULE: what Vulkan asks of queries and render passes, which no driver reports: a query that begins in a pass ends in the same one, each query is reset before it begins, and neither a reset nor a barrier
+ * is recorded inside a pass. Every query of the library belongs in a pass: one around a pass costs the end of the pass before it and a barrier */
+enum { QUERIES = 1024 };   /* SAMPLE_QUERIES of gpu.c */
+static VkResult pool_result, submit_result, wait_result, results_result; static VkQueryResultFlags results_flags;
+static int submits, passes, barriers, pass_open, query_open, query_pass; static uint32_t query; static uint8_t fresh[QUERIES];
+#define RULE(c) do { if (!(c)) { fprintf(stderr, "%s: %s\n", __func__, #c); failures++; } } while (0)
 #define NEXT(name) static PFN_##name next; if (!next) { *(void **)&next = dlsym(RTLD_NEXT, #name); if (!next) abort(); }
+static PFN_vkCmdBeginRendering begin_rendering; static PFN_vkCmdEndRendering end_rendering;
+static void VKAPI_CALL cmd_begin_rendering(VkCommandBuffer cb, const VkRenderingInfo *info) { RULE(!pass_open && !query_open); pass_open = 1; passes++; begin_rendering(cb, info); }
+static void VKAPI_CALL cmd_end_rendering(VkCommandBuffer cb) { RULE(pass_open && !query_open); pass_open = 0; end_rendering(cb); }
+PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice dev, const char *name)
+{
+    NEXT(vkGetDeviceProcAddr)
+    PFN_vkVoidFunction f = next(dev, name);
+    if (!strcmp(name, "vkCmdBeginRendering")) { begin_rendering = (PFN_vkCmdBeginRendering)f; return (PFN_vkVoidFunction)cmd_begin_rendering; }
+    if (!strcmp(name, "vkCmdEndRendering")) { end_rendering = (PFN_vkCmdEndRendering)f; return (PFN_vkVoidFunction)cmd_end_rendering; }
+    return f;
+}
 VkResult vkCreateQueryPool(VkDevice dev, const VkQueryPoolCreateInfo *info, const VkAllocationCallbacks *a, VkQueryPool *out) { NEXT(vkCreateQueryPool) return pool_result ? pool_result : next(dev, info, a, out); }
-VkResult vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *info) { NEXT(vkBeginCommandBuffer) open_queries = pass_open = 0; return next(cb, info); }
-VkResult vkEndCommandBuffer(VkCommandBuffer cb) { NEXT(vkEndCommandBuffer) misplaced += open_queries || pass_open; return next(cb); }
-void vkCmdBeginQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t q, VkQueryControlFlags flags) { NEXT(vkCmdBeginQuery) misplaced += open_queries++ || pass_open; next(cb, pool, q, flags); }
-void vkCmdEndQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t q) { NEXT(vkCmdEndQuery) misplaced += --open_queries || pass_open; next(cb, pool, q); }
-void vkCmdResetQueryPool(VkCommandBuffer cb, VkQueryPool pool, uint32_t first, uint32_t n) { NEXT(vkCmdResetQueryPool) misplaced += open_queries || pass_open; next(cb, pool, first, n); }
-void vkCmdSetViewport(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport *v) { NEXT(vkCmdSetViewport) pass_open = 1; next(cb, first, n, v); }   /* a draw sets it in its pass */
-void vkCmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *d) { NEXT(vkCmdPipelineBarrier2) pass_open = 0; next(cb, d); }                          /* and this follows the end of a pass */
+VkResult vkBeginCommandBuffer(VkCommandBuffer cb, const VkCommandBufferBeginInfo *info) { NEXT(vkBeginCommandBuffer) pass_open = query_open = 0; return next(cb, info); }
+VkResult vkEndCommandBuffer(VkCommandBuffer cb) { NEXT(vkEndCommandBuffer) RULE(!pass_open && !query_open); return next(cb); }
+void vkCmdBeginQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t q, VkQueryControlFlags flags)
+{
+    NEXT(vkCmdBeginQuery)
+    RULE(pass_open && !query_open); RULE(q < QUERIES && fresh[q]);
+    if (q < QUERIES) fresh[q] = 0;
+    query_open = 1; query = q; query_pass = passes; next(cb, pool, q, flags);
+}
+void vkCmdEndQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t q) { NEXT(vkCmdEndQuery) RULE(query_open && query == q); RULE(pass_open && query_pass == passes); query_open = 0; next(cb, pool, q); }
+void vkCmdResetQueryPool(VkCommandBuffer cb, VkQueryPool pool, uint32_t first, uint32_t n)
+{
+    NEXT(vkCmdResetQueryPool)
+    RULE(!pass_open && !query_open); RULE(first + n <= QUERIES);
+    for (uint32_t i = first; i < first + n && i < QUERIES; i++) fresh[i] = 1;
+    next(cb, pool, first, n);
+}
+void vkCmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *d) { NEXT(vkCmdPipelineBarrier2) RULE(!pass_open); barriers++; next(cb, d); }
 VkResult vkQueueSubmit2(VkQueue queue, uint32_t n, const VkSubmitInfo2 *s, VkFence fence) { NEXT(vkQueueSubmit2) if (submit_result) return submit_result; submits++; return next(queue, n, s, fence); }
 VkResult vkWaitForFences(VkDevice dev, uint32_t n, const VkFence *f, VkBool32 all, uint64_t ns) { NEXT(vkWaitForFences) VkResult r = next(dev, n, f, all, ns); return wait_result ? wait_result : r; }
 VkResult vkGetQueryPoolResults(VkDevice dev, VkQueryPool pool, uint32_t first, uint32_t n, size_t bytes, void *out, VkDeviceSize stride, VkQueryResultFlags flags)
@@ -111,6 +142,28 @@ static void what_ends_a_submission_does_not_end_the_count(void)
     CHECK(answer(4) == 0);                                           /* nothing was drawn, and that is known */
     nx2gpu_image_free(other);
     CHECK(!(results_flags & VK_QUERY_RESULT_WAIT_BIT));              /* the fence was waited for, the results are there */
+}
+
+/* A reset and a report around each draw, as many games do: the pass of the draws stays open, also when there are more of them than queries */
+static void queries_share_the_pass_of_their_draws(void)
+{
+    enum { DRAWS = QUERIES + 100 };
+    static uint64_t out[2 * DRAWS];
+    CHECK(nx2gpu_flush() == 0);
+    int p = passes, b = barriers, s = submits, wrong = 0;
+    for (int i = 0; i < DRAWS; i++) {
+        CHECK(nx2gpu_samples_reset() == 0); CHECK(cover(target, 8 * (1 + i % 8)) == 0); CHECK(nx2gpu_samples_report(1000 + i) == 0);
+        if (i == QUERIES - 1) CHECK(passes == p + 1 && barriers == b && submits == s);
+    }
+    CHECK(nx2gpu_samples_run() == 1); CHECK(passes == p + 2 && submits == s + 2);
+    CHECK(nx2gpu_samples_take(out, DRAWS) == DRAWS);
+    for (int i = 0; i < DRAWS; i++) wrong += out[2 * i] != (uint64_t)(1000 + i) || out[2 * i + 1] != (uint64_t)(8 * (1 + i % 8));
+    CHECK(!wrong);
+    uint32_t other = nx2gpu_image(SIZE, SIZE, 1, 1, 1, RGBA8, 0);
+    for (int i = 0; i < QUERIES; i++) { CHECK(nx2gpu_samples_reset() == 0); CHECK(cover(target, 8) == 0); }
+    CHECK(cover(other, 32) == 0); CHECK(nx2gpu_samples_report(40) == 0);   /* another pass while the last query is open */
+    CHECK(nx2gpu_samples_run() == 1); CHECK(answer(40) == 40);
+    nx2gpu_image_free(other);
 }
 
 static void a_draw_the_host_leaves_out(void)
@@ -191,6 +244,23 @@ static void a_counter_there_is_no_pool_for(void)
     CHECK(nx2gpu_samples_report(12) == 0); CHECK(answer(12) == SEEN);   /* there is one now, but the draw came before it */
 }
 
+/* An indirect draw whose record in memory is empty: nothing passed, and that is known as long as everything that could have written the record has run. Each cause is for the rest of a run: in a process of its own */
+enum { NOTHING, A_DISPATCH_PYTHON_LEFT_OUT, A_DRAW_PYTHON_LEFT_OUT, A_DRAW, A_DISPATCH, A_SUBMISSION, CAUSES };
+static int an_empty_record_after(int cause)
+{
+    CHECK(nx2gpu_samples_reset() == 0); CHECK(cover(target, 8) == 0);
+    switch (cause) {
+    case A_DISPATCH_PYTHON_LEFT_OUT: nx2gpu_writes_lost(); break;
+    case A_DRAW_PYTHON_LEFT_OUT: nx2gpu_samples_lost(); break;
+    case A_DRAW: CHECK(cover(0xFFFF, 64) == 1); break;
+    case A_DISPATCH: { Nx2Dispatch d; memset(&d, 0, sizeof d); CHECK(nx2gpu_dispatch(&d) == -1); break; }
+    case A_SUBMISSION: submit_result = VK_ERROR_OUT_OF_DEVICE_MEMORY; CHECK(nx2gpu_flush() == -1); submit_result = VK_SUCCESS;
+    }
+    CHECK(nx2gpu_samples_reset() == 0); CHECK(cover(target, 16) == 0); nx2gpu_samples_empty(); CHECK(nx2gpu_samples_report(30) == 0);
+    CHECK(nx2gpu_samples_run() == 1); CHECK(answer(30) == (cause == NOTHING ? 16 : SEEN + 16));
+    return failures;
+}
+
 static void a_gpu_that_hangs(void)
 {
     CHECK(nx2gpu_samples_reset() == 0); CHECK(cover(target, 64) == 0); CHECK(nx2gpu_samples_report(13) == 0);
@@ -201,19 +271,33 @@ static void a_gpu_that_hangs(void)
     CHECK(nx2gpu_samples_run() == 0); CHECK(answer(14) == SEEN);
 }
 
-int main(void)
+static int start(void)
 {
     const char *want = getenv("NX2LINUX_GPU");
     if (nx2gpu_open(want && !strcmp(want, "soft"))) { fprintf(stderr, "SKIP: no Vulkan 1.3 device: %s\n", nx2gpu_error()); return 77; }
     vs = shader(NX2LINUX_SHADER_DIR "/triangle.vert.spv"); ps = shader(NX2LINUX_SHADER_DIR "/triangle.frag.spv"); target = nx2gpu_image(SIZE, SIZE, 1, 1, 1, RGBA8, 0);
     CHECK(vs && ps && target);
+    return 0;
+}
+
+int main(void)
+{
+    for (int cause = 0; cause < CAUSES; cause++) {   /* before this process opens the device */
+        pid_t pid = fork(); int status = 0;
+        if (!pid) { int r = start(); fflush(stderr); _exit(r ? r : an_empty_record_after(cause) != 0); }
+        CHECK(pid > 0 && waitpid(pid, &status, 0) == pid);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 77) return 77;
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) { fprintf(stderr, "an empty record after cause %d: status %#x\n", cause, status); failures++; }
+    }
+    if (start()) return 77;
     a_counter_there_is_no_pool_for();
     a_game_that_never_resets();
     what_ends_a_submission_does_not_end_the_count();
+    queries_share_the_pass_of_their_draws();
     a_draw_the_host_leaves_out();
     a_draw_the_replay_leaves_out();
     a_submission_the_driver_refuses();
-    CHECK(submits > 0 && !misplaced);
+    CHECK(submits > 0);
     a_gpu_that_hangs();   /* the last one: it drops the device */
     if (failures) { fprintf(stderr, "%d failures on %s\n", failures, nx2gpu_name()); return 1; }
     printf("gpu samples: ok on %s\n", nx2gpu_name());

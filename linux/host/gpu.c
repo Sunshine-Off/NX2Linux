@@ -64,11 +64,11 @@ static struct {
 
 /* The number of the interface, for horizon_gpu.py (ABI) to check before it opens the device. Raise both when a function or a structure of this library (gpu.c, nvnrec.c, nvnreplay.inc) changes, or what one
  * of them means: a library built before a pull must not go on under the new Python */
-int nx2gpu_abi(void) { return 3; }
+int nx2gpu_abi(void) { return 5; }
 
 /* The samples-passed counter of the queue (nvnCommandBufferResetCounter and ReportCounter with NVN_COUNTER_TYPE_SAMPLES_PASSED): a total that runs from a reset to the reports after it, over as many
- * passes and submissions as the game puts between them. Occlusion queries count the draws. A query opens outside a render pass, so a reset or a report ends the pass, and it closes with the command
- * buffer. What was asked is kept in order (events) and worked out when the submission has finished: the results wait in done until nx2gpu_samples_take fetches them.
+ * passes and submissions as the game puts between them. Occlusion queries count the draws. A query opens and closes inside one render pass, so a reset or a report leaves the pass open and costs no
+ * barrier, and each new pass has a query of its own. What was asked is kept in order (events) and worked out when the submission has finished: the results wait in done until nx2gpu_samples_take fetches them.
  * A game leaves out what a report calls hidden, so 0 is only said when everything was counted: when something was not (a draw the host skipped, a submission that failed, draws from before the counter
  * was first used), the next report adds SAMPLES_SEEN, about a screen of 1280x720. */
 #define SAMPLE_QUERIES 1024
@@ -78,12 +78,14 @@ typedef struct { uint64_t kind, value; } SampleEvent;      /* value: the query, 
 typedef struct { uint64_t tag, samples; } SampleReport;
 static struct {
     VkQueryPool pool;   /* made when the game first uses the counter: draws are counted from there on */
-    int active /* a query is open in the command buffer */, precise, lost /* something since the last reset or report was not counted */; uint32_t nqueries; uint64_t total;
+    int active /* a query is open in the render pass */, precise, lost /* something since the last reset or report was not counted */;
+    int unwritten /* some of the game's work was left out in this run: what its shaders write is not all in the game's memory */; uint32_t nqueries; uint64_t total;
     SampleEvent *events; uint32_t nevents, cevents; SampleReport *done; uint32_t ndone, cdone;
 } SC = { .lost = 1 };
 
 const char *nx2gpu_error(void) { return G.err; }
 const char *nx2gpu_name(void) { return G.name; }
+int nx2gpu_logic_ops(void) { return G.logic_ops; }   /* whether the logic operation of a draw is applied: a device may have none */
 static int fail(const char *what, VkResult r) { snprintf(G.err, sizeof G.err, "%s: VkResult %d", what, (int)r); return -1; }
 #define VK(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) return fail(#call, r_); } while (0)
 #define VK0(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) { fail(#call, r_); return 0; } } while (0)
@@ -211,9 +213,16 @@ static void barrier_all(void)
     vkCmdPipelineBarrier2(G.cb, &dep);
 }
 
+/* Closes the query of the open render pass, which goes on */
+static void samples_stop(void)
+{
+    if (SC.active) { vkCmdEndQuery(G.cb, SC.pool, SC.nqueries - 1); SC.active = 0; }
+}
+
 static void end_rendering(void)
 {
     if (!G.rendering) return;
+    samples_stop();
     G.end_rendering(G.cb); G.rendering = 0; G.rt_hash = 0;
     barrier_all();
 }
@@ -242,21 +251,13 @@ static void samples_event(uint64_t kind, uint64_t value)
     SC.events[SC.nevents++] = e;
 }
 
-/* Counting goes on in the draw about to be recorded (it has a query left: nx2gpu_draw flushes when there is none) */
+/* Counting goes on in the draw about to be recorded, whose render pass is open (there is a query left: nx2gpu_draw flushes when there is none) */
 static void samples_start(void)
 {
     if (!SC.pool || SC.active) return;
-    end_rendering();
     samples_event(SAMPLES_QUERY, SC.nqueries);
     vkCmdBeginQuery(G.cb, SC.pool, SC.nqueries++, SC.precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     SC.active = 1;
-}
-
-static void samples_stop(void)
-{
-    if (!SC.active) return;
-    end_rendering();
-    vkCmdEndQuery(G.cb, SC.pool, SC.nqueries - 1); SC.active = 0;
 }
 
 /* The submission is over: ran, its fence has been waited for (the results are there, reading them does not wait); not ran, nothing its queries counted is known */
@@ -288,8 +289,8 @@ static int submit_locked(VkSemaphore wait, VkSemaphore signal)
 {
     if (!G.recording) { G.ring_off = 0; return 0; }
     end_rendering();
-    samples_stop();
     int r = submit_recorded(wait, signal);
+    if (r) SC.unwritten = 1;
     samples_resolve(!r);
     /* What the driver refused is given up: a closed command buffer takes no more commands, and the next one starts the queries from the first. After a hang the GPU may still be at it, and it stays as it is */
     if (G.open) { vkResetCommandBuffer(G.cb, 0); G.recording = 0; G.ring_off = 0; G.flushes += !r; }
@@ -335,7 +336,19 @@ int nx2gpu_samples_report(uint64_t tag)
 /* The game made a draw at this point that was not drawn: what it would have counted is not known */
 void nx2gpu_samples_lost(void)
 {
-    pthread_mutex_lock(&G.mu); samples_event(SAMPLES_LOST, 0); pthread_mutex_unlock(&G.mu);
+    pthread_mutex_lock(&G.mu); SC.unwritten = 1; samples_event(SAMPLES_LOST, 0); pthread_mutex_unlock(&G.mu);
+}
+
+/* A dispatch of the game was left out: what it writes is not in the game's memory */
+void nx2gpu_writes_lost(void)
+{
+    pthread_mutex_lock(&G.mu); SC.unwritten = 1; pthread_mutex_unlock(&G.mu);
+}
+
+/* The game made an indirect draw at this point whose record in memory says that there is nothing to draw. That is so, unless what should have written the record was left out: then it is a lost draw */
+void nx2gpu_samples_empty(void)
+{
+    pthread_mutex_lock(&G.mu); if (SC.unwritten) samples_event(SAMPLES_LOST, 0); pthread_mutex_unlock(&G.mu);
 }
 
 /* Runs what was recorded when a report waits for it. 1: it did, and waited for the GPU; 0: no report was waiting; -1: the submission failed (its reports have their answers) */
@@ -854,7 +867,7 @@ int nx2gpu_draw(const Nx2Draw *d)
         for (uint32_t i = 0; i < d->nstreams; i++) need += d->streams[i].size + 16;
         for (uint32_t i = 0; i < d->nbufs; i++) need += d->bufs[i].size + G.ubo_align;
         if (need > RING_BYTES) { G.skipped++; r = 1; goto out; }
-        if ((G.ring_off + need > RING_BYTES || (SC.pool && !SC.active && SC.nqueries == SAMPLE_QUERIES)) && (flush_locked() || begin())) goto out;
+        if ((G.ring_off + need > RING_BYTES || (SC.pool && SC.nqueries == SAMPLE_QUERIES)) && (flush_locked() || begin())) goto out;
     }
     uint64_t vb_off[16]; VkBuffer vbufs[16];
     for (uint32_t i = 0; i < d->nstreams; i++) {
@@ -911,8 +924,6 @@ int nx2gpu_draw(const Nx2Draw *d)
     Pipe *pipe = pipeline_for(d, color_fmt, depth_fmt, topo, &layout);
     if (!pipe) goto out;
 
-    samples_start();
-
     /* the render pass: kept open while consecutive draws share their targets */
     uint64_t rh = fnv(1469598103934665603ull, d->targets, sizeof(Nx2Target) * d->ntargets);
     rh = fnv(rh, &d->depth, sizeof(Nx2Target));
@@ -938,6 +949,7 @@ int nx2gpu_draw(const Nx2Draw *d)
         G.begin_rendering(G.cb, &ri);
         G.rendering = 1; G.rt_hash = rh;
     }
+    samples_start();
     vkCmdBindPipeline(G.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->pipe);
     for (uint32_t i = 0; i < nw; i++) wr[i].dstSet = VK_NULL_HANDLE;
     if (nw) G.push(G.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, nw, wr);
@@ -960,7 +972,7 @@ int nx2gpu_draw(const Nx2Draw *d)
     G.draws++;
     r = 0;
 out:
-    if (r) samples_event(SAMPLES_LOST, 0);
+    if (r) { SC.unwritten = 1; samples_event(SAMPLES_LOST, 0); }
     pthread_mutex_unlock(&G.mu);
     return r;
 }
@@ -1145,6 +1157,7 @@ int nx2gpu_dispatch(Nx2Dispatch *d)
     G.draws++;
     r = 0;
 out:
+    if (r) SC.unwritten = 1;
     pthread_mutex_unlock(&G.mu);
     return r;
 }
