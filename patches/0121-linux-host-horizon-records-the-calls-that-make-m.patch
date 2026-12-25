@@ -21,7 +21,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: A run reports whether the game makes memory executable and where the JIT was entered, and generated code is tested across threads
 Issue: Sunshine-Off/NX2Linux#17
-
 ---
  dm/tools/aot_report.py                  |  23 ++++
  dm/tools/horizon_hle.py                 |  23 ++++
@@ -31,7 +30,7 @@ Issue: Sunshine-Off/NX2Linux#17
  create mode 100644 dm/tools/tests/test_aot_dynamic_code.py
 
 diff --git a/dm/tools/aot_report.py b/dm/tools/aot_report.py
-index fa87b7e6..8a33add1 100644
+index fa87b7e68..8a33add1a 100644
 --- a/dm/tools/aot_report.py
 +++ b/dm/tools/aot_report.py
 @@ -35,6 +35,22 @@ def derived(static, runtime, seconds):
@@ -72,7 +71,7 @@ index fa87b7e6..8a33add1 100644
  
  
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index 4a0ab9b2..aa170881 100644
+index 4a0ab9b27..aa1708818 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -20,10 +20,17 @@ SVC_NAMES = {
@@ -128,7 +127,7 @@ index 4a0ab9b2..aa170881 100644
          if f is None:
              self.unhandled[name] = self.unhandled.get(name, 0) + 1
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 9aab1cec..16f86fd6 100644
+index 9aab1cece..16f86fd6c 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -46,6 +46,11 @@ def main():
@@ -162,7 +161,7 @@ index 9aab1cec..16f86fd6 100644
      def stop():
 diff --git a/dm/tools/tests/test_aot_dynamic_code.py b/dm/tools/tests/test_aot_dynamic_code.py
 new file mode 100644
-index 00000000..47538d71
+index 000000000..47538d71b
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_dynamic_code.py
 @@ -0,0 +1,169 @@

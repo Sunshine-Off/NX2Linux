@@ -20,7 +20,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  3 files changed, 16 insertions(+), 8 deletions(-)
 
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index 826a951..0e83fe5 100644
+index 826a9518c..0e83fe5c4 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -213,7 +213,7 @@ class Loaded:
@@ -33,7 +33,7 @@ index 826a951..0e83fe5 100644
      IMPORT_BASE = 0x70000000
      STOP = STOP   # the x30 a thread the harness starts returns to
 diff --git a/dm/tools/jump_tables.py b/dm/tools/jump_tables.py
-index 770b08f..259ee79 100644
+index 770b08f49..259ee79f8 100644
 --- a/dm/tools/jump_tables.py
 +++ b/dm/tools/jump_tables.py
 @@ -89,17 +89,16 @@ def _resolve(img, ins, i, start, end):
@@ -61,7 +61,7 @@ index 770b08f..259ee79 100644
      targets, k = set(), 0
      while k < (n or CAP):
 diff --git a/dm/tools/tests/test_jump_tables.py b/dm/tools/tests/test_jump_tables.py
-index 6dea154..4ea48f1 100644
+index 6dea15477..4ea48f198 100644
 --- a/dm/tools/tests/test_jump_tables.py
 +++ b/dm/tools/tests/test_jump_tables.py
 @@ -110,5 +110,14 @@ class Tables(unittest.TestCase):

@@ -28,7 +28,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 diff --git a/dm/tools/tests/arm64_ref.py b/dm/tools/tests/arm64_ref.py
 new file mode 100644
-index 0000000..f73d108
+index 000000000..f73d108f6
 --- /dev/null
 +++ b/dm/tools/tests/arm64_ref.py
 @@ -0,0 +1,44 @@
@@ -78,7 +78,7 @@ index 0000000..f73d108
 +    return (x2 * x4) & MASK, nzcv
 diff --git a/dm/tools/tests/remill_host.cpp b/dm/tools/tests/remill_host.cpp
 new file mode 100644
-index 0000000..e46e72b
+index 000000000..e46e72b8a
 --- /dev/null
 +++ b/dm/tools/tests/remill_host.cpp
 @@ -0,0 +1,24 @@
@@ -108,7 +108,7 @@ index 0000000..e46e72b
 +}
 diff --git a/dm/tools/tests/test_arm64_ref.py b/dm/tools/tests/test_arm64_ref.py
 new file mode 100644
-index 0000000..5b2b38f
+index 000000000..5b2b38f04
 --- /dev/null
 +++ b/dm/tools/tests/test_arm64_ref.py
 @@ -0,0 +1,38 @@
@@ -152,7 +152,7 @@ index 0000000..5b2b38f
 +    unittest.main()
 diff --git a/dm/tools/tests/test_recompile_arith.py b/dm/tools/tests/test_recompile_arith.py
 new file mode 100644
-index 0000000..3bb489a
+index 000000000..3bb489afa
 --- /dev/null
 +++ b/dm/tools/tests/test_recompile_arith.py
 @@ -0,0 +1,67 @@

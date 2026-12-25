@@ -8,19 +8,58 @@
 # tag so the artifact is always available under Actions, and it becomes a release download only
 # once the reports from real hardware are clean.
 #
-#   - push a tag vX.Y.Z / workflow_dispatch → build, upload as a workflow artifact
-name: Build NS Port Builder (Qt, Windows testing)
+#   - push a tag vX.Y.Z / workflow_dispatch → build, upload as a workflow artifact and attach to the release
+name: Build NX2Apple (Qt, Windows)
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build:
-    runs-on: windows-latest
+  shell-template:
+    name: Build DmShell.app template (macOS)
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build unsigned DmShell.app template
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+          python3 tools/engine.py -q sync
+          python3 tools/build_shell_template.py --out "$RUNNER_TEMP/shell_template/DmShell.app"
+          du -sh "$RUNNER_TEMP/shell_template/DmShell.app"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dmshell-template
+          path: ${{ runner.temp }}/shell_template/DmShell.app
+          if-no-files-found: error
+
+  build:
+    needs: shell-template
+    runs-on: windows-latest
+    steps:
+      - name: Disable Git CRLF conversion
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the DmShell.app template
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dmshell-template
+          path: frontend-qt/shell_template/DmShell.app
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -35,9 +74,6 @@ jobs:
           # install produced a 591 MB bundle with the same exclusions in place.
           python -m pip install PySide6-Essentials pyinstaller
 
-      - name: Generate the localisation table
-        run: python frontend-qt/gen_localization.py
-
       # The build packages ride in the zip: the venv step then installs from disk (--no-index),
       # so a fresh machine needs no PyPI round-trip for lz4/capstone/fonttools/nsz. The runner's
       # Python is the version these wheels target (3.12), matching the interpreter the app
@@ -45,14 +81,231 @@ jobs:
       # Exact versions, wheels only: the zip ships these to players, so the supply is pinned
       # (hash-locking the full closure can follow the Mac bundled-Python pattern if wanted).
       - name: Download the venv wheels
-        run: "python -m pip download --only-binary=:all: lz4==4.4.5 capstone==5.0.9 fonttools==4.68.0 zbic==1.0.1.post1 backports.zstd==1.8.0 nsz==5.0.0 -d frontend-qt/wheels"
+        run: "python -m pip download --only-binary=:all: lz4==4.4.5 capstone==5.0.9 unicorn==2.1.4 fonttools==4.68.0 zbic==1.0.1.post1 backports.zstd==1.8.0 nsz==5.0.0 -d frontend-qt/wheels"
+
+      - name: Build the engine tree
+        shell: bash
+        run: |
+          # The engine tree (upstream at the pin plus the patch series) goes into the zip beside
+          # the app, so a Windows player needs no git, no repository download and no sync. The
+          # Mac release does the same (build-mac-app.yml, the engine tree step).
+          python tools/engine.py -q sync
+          python tools/engine.py tree --out engine-tree
+          du -sh engine-tree
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish the extractor for the bundled Windows engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the patched sources that produced engine-tree. Keep obj/ and other build
+          # intermediates outside engine/ so only the published output goes into the Windows zip.
+          out=engine-tree/dm/tools/nx_extract_bin
+          cp frontend-qt/nx_extract/packages.lock.json engine/dm/tools/nx_extract/
+          dotnet publish engine/dm/tools/nx_extract -c Release --self-contained false -p:PublishAot=false -p:RestoreLockedMode=true --artifacts-path "$RUNNER_TEMP/nx_extract_artifacts" -o "$out"
+          cp frontend-qt/nx_extract/LibHac-LICENSE.txt "$out/"
+          EXP_NX_SHA=$(python -c "import hashlib, pathlib; p = pathlib.Path('engine-tree/dm/tools/nx_extract'); print(hashlib.sha256(b''.join((p / f).read_bytes() for f in ('Program.cs', 'nx_extract.csproj'))).hexdigest()[:16])" | tr -d '\r\n')
+          GOT_NX_SHA=$("$out/nx_extract.exe" --source-sha | tr -d '\r\n')
+          echo "nx_extract --source-sha: $GOT_NX_SHA (expected $EXP_NX_SHA)"
+          if [ -z "$GOT_NX_SHA" ] || [ "$GOT_NX_SHA" = "unknown" ] || ! [[ "$GOT_NX_SHA" =~ ^[0-9a-f]{16}$ ]] || [ "$GOT_NX_SHA" != "$EXP_NX_SHA" ]; then
+            echo "::error::nx_extract.exe --source-sha mismatch: got '$GOT_NX_SHA', expected '$EXP_NX_SHA'" >&2
+            exit 1
+          fi
+
+          # Open a synthetic empty PFS0 through LibHac before packaging.
+          touch empty.keys
+          python -c "from pathlib import Path; Path('empty.nsp').write_bytes(b'PFS0' + bytes(256))"
+          "$out/nx_extract.exe" empty.keys --keys empty.nsp
+
+          # The engine tree ships a macOS Mach-O dmsh_xlate NativeAOT binary in dm/gfx/tools/dmsh_xlate_bin/.
+          # Publish the managed Windows assemblies alongside it so shim.py's `dotnet dmsh_xlate.dll` runs
+          # on Windows while tool_lock.py still sees the committed Mach-O binary's sha16 fingerprint.
+          XLATE_SHA=$(python engine-tree/dm/gfx/tools/dmsh_chain.py --xlate-source-sha | tr -d '\r\n')
+          ENGINE_XLATE_SHA=$(python engine/dm/gfx/tools/dmsh_chain.py --xlate-source-sha | tr -d '\r\n')
+          LOCK_XLATE_SHA=$(python -c "import pathlib; rows = dict(l.rstrip('\r\n').split('\t', 1) for l in pathlib.Path('engine-tree/dm/gfx/tools/dmsh_chain.lock').read_text(encoding='utf-8').splitlines() if '\t' in l and not l.startswith('#')); print(rows.get('xlate_source', ''))" | tr -d '\r\n')
+          if [ -z "$XLATE_SHA" ] || [ "$XLATE_SHA" = "unknown" ] || ! [[ "$XLATE_SHA" =~ ^[0-9a-f]{16}$ ]]; then
+            echo "::error::Invalid xlate_source sha from dmsh_chain.py: '$XLATE_SHA'" >&2
+            exit 1
+          fi
+          if [ "$XLATE_SHA" != "$LOCK_XLATE_SHA" ]; then
+            echo "::error::engine-tree dmsh_chain.py --xlate-source-sha ('$XLATE_SHA') != dmsh_chain.lock xlate_source ('$LOCK_XLATE_SHA')" >&2
+            exit 1
+          fi
+          if [ "$ENGINE_XLATE_SHA" != "$XLATE_SHA" ]; then
+            echo "::error::engine/ dmsh_chain.py --xlate-source-sha ('$ENGINE_XLATE_SHA') != engine-tree ('$XLATE_SHA')" >&2
+            exit 1
+          fi
+          dotnet publish engine/dm/gfx/tools/dmsh_xlate -c Release --self-contained false -p:PublishAot=false -p:SatelliteResourceLanguages=en "-p:XlateSourceSha=$XLATE_SHA" --artifacts-path "$RUNNER_TEMP/dmsh_xlate_artifacts" -o "$RUNNER_TEMP/dmsh_xlate_out"
+          cp "$RUNNER_TEMP/dmsh_xlate_out"/*.dll "$RUNNER_TEMP/dmsh_xlate_out"/*.json "$RUNNER_TEMP/dmsh_xlate_out"/*.exe engine-tree/dm/gfx/tools/dmsh_xlate_bin/
+          GOT_XLATE_SHA=$(dotnet engine-tree/dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate.dll --source-sha | tr -d '\r\n')
+          echo "dmsh_xlate.dll --source-sha: $GOT_XLATE_SHA (expected $XLATE_SHA, lock $LOCK_XLATE_SHA)"
+          if [ -z "$GOT_XLATE_SHA" ] || [ "$GOT_XLATE_SHA" = "unknown" ] || [ "$GOT_XLATE_SHA" != "$XLATE_SHA" ] || [ "$GOT_XLATE_SHA" != "$LOCK_XLATE_SHA" ]; then
+            echo "::error::dmsh_xlate.dll --source-sha mismatch: got '$GOT_XLATE_SHA', expected '$XLATE_SHA', lock '$LOCK_XLATE_SHA'" >&2
+            exit 1
+          fi
+
+          # End-to-end tool_lock guard: verify tool_lock.py accepts the packaged dmsh_xlate.dll + dmsh_chain.py + dmsh_chain.lock.
+          python - <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+          tools_dir = Path('engine-tree/dm/gfx/tools').resolve()
+          sys.path.insert(0, str(tools_dir))
+          import dmsh_chain, tool_lock
+          orig_run = subprocess.run
+          dll = str(tools_dir / 'dmsh_xlate_bin' / 'dmsh_xlate.dll')
+          def shim_run(cmd, *args, **kwargs):
+              if isinstance(cmd, (list, tuple)) and cmd and Path(cmd[0]).name == 'dmsh_xlate':
+                  cmd = ['dotnet', dll, *cmd[1:]]
+              return orig_run(cmd, *args, **kwargs)
+          tool_lock.subprocess.run = shim_run
+          chain_sha = dmsh_chain.xlate_source_sha()
+          lock_rows = dict(l.rstrip('\r\n').split('\t', 1) for l in Path(dmsh_chain.LOCK).read_text(encoding='utf-8').splitlines() if '\t' in l and not l.startswith('#'))
+          lock_sha = lock_rows.get('xlate_source', '')
+          embedded_sha = tool_lock.xlate_embedded()
+          assert chain_sha and chain_sha != 'unknown', f'bad chain_sha: {chain_sha!r}'
+          assert embedded_sha == chain_sha == lock_sha, f'tri-party mismatch: embedded={embedded_sha!r}, chain={chain_sha!r}, lock={lock_sha!r}'
+          bad = [b for b in tool_lock.check_tools(check_metal=False) if not b.startswith('spirv-cross: ')]
+          assert not bad, f'tool_lock.check_tools failed: {bad}'
+          print(f'tool_lock xlate_source guard OK: {embedded_sha}')
+          PY
+
+      - name: Build Windows shader tools for the bundled engine
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The engine tree ships a macOS Mach-O spirv-cross binary in dm/gfx/tools/spirv_cross_bin/.
+          # Build the Windows executable from the exact commit build.sh pins, and bundle Khronos's
+          # standalone glslangValidator.exe alongside it so NVN, Vulkan and OpenGL shader builds
+          # all work out of the box without a manual Vulkan SDK install.
+          TAG=$(sed -n 's/^TAG=\([^ #]*\).*/\1/p' engine-tree/dm/gfx/tools/spirv_cross_bin/build.sh)
+          COMMIT=$(sed -n 's/^COMMIT=\([^ #]*\).*/\1/p' engine-tree/dm/gfx/tools/spirv_cross_bin/build.sh)
+          [ -n "$COMMIT" ] || { echo "No COMMIT pin in spirv_cross_bin/build.sh" >&2; exit 1; }
+          if [ -n "$TAG" ]; then
+            git clone --quiet --depth 1 --branch "$TAG" https://github.com/KhronosGroup/SPIRV-Cross.git spirv-cross-src
+          else
+            git init --quiet spirv-cross-src
+            git -C spirv-cross-src remote add origin https://github.com/KhronosGroup/SPIRV-Cross.git
+            git -C spirv-cross-src fetch --quiet --depth 1 origin "$COMMIT"
+            git -C spirv-cross-src checkout --quiet --detach "$COMMIT"
+          fi
+          got=$(git -C spirv-cross-src rev-parse HEAD)
+          [ "$got" = "$COMMIT" ] || { echo "SPIRV-Cross ${TAG:-$COMMIT} is $got, expected $COMMIT" >&2; exit 1; }
+          export SOURCE_DATE_EPOCH="$(git -C spirv-cross-src log -1 --format=%ct)" TZ=UTC
+          cmake -S spirv-cross-src -B spirv-cross-build -DSPIRV_CROSS_ENABLE_TESTS=OFF -DSPIRV_CROSS_SKIP_INSTALL=ON
+          cmake --build spirv-cross-build --config Release --target spirv-cross --parallel
+          SPV_EXE=$(find spirv-cross-build -name "spirv-cross.exe" | head -1)
+          [ -n "$SPV_EXE" ] && [ -f "$SPV_EXE" ]
+          cp "$SPV_EXE" engine-tree/dm/gfx/tools/spirv_cross_bin/spirv-cross.exe
+          engine-tree/dm/gfx/tools/spirv_cross_bin/spirv-cross.exe --revision
+          rm -rf spirv-cross-src spirv-cross-build
+
+          GLSLANG_URL="https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip"
+          GLSLANG_SHA="82bf434e69b9bb4829de7e2b4bc2c5e7a7861e53d66cf75e5cc70f5f694a8d9b"
+          gh release download 16.6.0 -R KhronosGroup/glslang -p glslang-16.6.0-windows-x86_64-release.zip -O glslang.zip --clobber \
+            || curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "$GLSLANG_URL" -o glslang.zip
+          got_sha=$(sha256sum glslang.zip | awk '{print $1}')
+          [ "$got_sha" = "$GLSLANG_SHA" ] || { echo "glslang.zip sha256 is $got_sha, expected $GLSLANG_SHA" >&2; exit 1; }
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('glslang.zip') as zf:
+              zf.extract('bin/glslang.exe')
+          PY
+          cp bin/glslang.exe engine-tree/dm/gfx/tools/spirv_cross_bin/glslangValidator.exe
+          engine-tree/dm/gfx/tools/spirv_cross_bin/glslangValidator.exe --version
+          rm -rf glslang.zip bin
+
+      - name: Build Windows arm32_xlate for the bundled engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Precompile dm/tools/arm32_xlate.c into engine-tree/dm/tools/arm32_xlate_bin/arm32_xlate.exe
+          # so 32-bit ARM Switch games translate out of the box on Windows with binary stdin and LF fixups.
+          REPO_WIN=$(cygpath -m "$(pwd)")
+          TMP_WIN=$(cygpath -m "$RUNNER_TEMP")
+          mkdir -p "$TMP_WIN/arm32_xlate_src" engine-tree/dm/tools/arm32_xlate_bin
+          cat > "$TMP_WIN/arm32_xlate_src/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.16)
+          project(arm32_xlate C)
+          set(CMAKE_C_STANDARD 11)
+          set(CMAKE_C_STANDARD_REQUIRED ON)
+          add_executable(arm32_xlate "${ARM32_XLATE_SRC}")
+          target_include_directories(arm32_xlate PRIVATE "${ARM32_HOST_INC}")
+          if(MSVC)
+            target_compile_options(arm32_xlate PRIVATE /utf-8 /D_CRT_SECURE_NO_WARNINGS)
+          endif()
+          CMAKE
+          cmake -S "$TMP_WIN/arm32_xlate_src" -B "$TMP_WIN/arm32_xlate_build" \
+            -DARM32_XLATE_SRC="$REPO_WIN/engine-tree/dm/tools/arm32_xlate.c" \
+            -DARM32_HOST_INC="$REPO_WIN/engine-tree/dm/host"
+          cmake --build "$TMP_WIN/arm32_xlate_build" --config Release --target arm32_xlate --parallel
+          XLATE_EXE=$(find "$TMP_WIN/arm32_xlate_build" -name "arm32_xlate.exe" -print -quit)
+          [ -n "$XLATE_EXE" ] && [ -f "$XLATE_EXE" ]
+          cp "$XLATE_EXE" engine-tree/dm/tools/arm32_xlate_bin/arm32_xlate.exe
+          rm -rf "$TMP_WIN/arm32_xlate_src" "$TMP_WIN/arm32_xlate_build"
+
+          # Smoke-test the binary: no-arg usage exit code and binary stdin with 0x1A and CRLF bytes.
+          python - <<'PY'
+          import struct, subprocess, tempfile
+          from pathlib import Path
+          exe = Path('engine-tree/dm/tools/arm32_xlate_bin/arm32_xlate.exe').resolve()
+          r0 = subprocess.run([str(exe)], capture_output=True, text=True)
+          assert r0.returncode == 1 and 'usage:' in (r0.stderr or ''), f'unexpected no-arg result: rc={r0.returncode}, err={r0.stderr!r}'
+          with tempfile.TemporaryDirectory(prefix='arm32_smoke_') as td:
+              td_p = Path(td)
+              raw_in = td_p / 'in.bin'
+              tr_bin = td_p / 'out.tr.bin'
+              tr_idx = td_p / 'out.tr.idx'
+              # Two ARM NOPs (0xE320F000) so text_size = 8.
+              raw_in.write_bytes(struct.pack('<II', 0xE320F000, 0xE320F000))
+              # One 16-byte Thumb record whose word (MOVW r0, #0xAD1A = 0xE30A0D1A) contains 0x1A, 0x0D, 0x0A bytes
+              # followed by a second valid NOP record (pc=4, kind=0, arg=0, word=0xE320F000) that must NOT be truncated at 0x1A.
+              rec1 = struct.pack('<IIII', 0, 0, 0, 0xE30A0D1A)
+              rec2 = struct.pack('<IIII', 4, 0, 0, 0xE320F000)
+              r1 = subprocess.run(
+                  [str(exe), '--raw', str(raw_in), str(tr_bin), str(tr_idx), '--thumb'],
+                  input=rec1 + rec2,
+                  capture_output=True,
+              )
+              assert r1.returncode == 0, f'arm32_xlate --raw --thumb failed: rc={r1.returncode}, err={r1.stderr!r}'
+              assert tr_bin.is_file() and tr_bin.stat().st_size > 0
+              idx_bytes = tr_idx.read_bytes()
+              assert idx_bytes[:4] == b'AR32', f'bad tr.idx magic: {idx_bytes[:4]!r}'
+              # Check that both Thumb records survived binary stdin (2 * 2 = 4 uint32 pairs after header + dense table).
+              expected_min = 16 + (8 // 4) * 4 + 2 * 8
+              assert len(idx_bytes) == expected_min, f'binary stdin truncated Thumb records: got {len(idx_bytes)} B, expected {expected_min} B'
+          print('arm32_xlate.exe smoke test OK (binary stdin 0x1A/0x0D/0x0A preserved)')
+          PY
+
+      - name: Version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          src=$(sed -n "s/^APP_VERSION = '\(.*\)'/\1/p" frontend-qt/nspb_qt/app_update.py)
+          v="${TAG#v}"
+          if [[ "$v" =~ ^(.+)-rc([1-9][0-9]*)$ ]]; then
+            base="${BASH_REMATCH[1]}"
+          else
+            base="$v"
+          fi
+          if [ "$base" != "$src" ]; then
+            echo "::error::tag says $base but APP_VERSION says $src: bump the source first"
+            exit 1
+          fi
 
       - name: Build
         working-directory: frontend-qt
         shell: bash
         run: |
           # Manrope (the Mac launcher's typeface, SIL OFL 1.1) goes into the bundle's fonts folder
-          # with its licence; style.load_font() looks for it there.
+          # with its licence; style.load_font() looks for it there. The language files (frontend/l10n, the ones the
+          # Mac launcher reads too) go into the bundle's l10n folder; nspb_qt/l10n.py looks for them there.
           PATHSEP=';'
           # --windowed: no console window. --name: the exe/bundle name.
           # --collect-all PySide6 copies the whole PySide6 package and OVERRIDES
@@ -60,23 +313,37 @@ jobs:
           # place). Collect only the modules this app imports, plus the platform plugin
           # directory a windowed build would otherwise miss.
           pyinstaller --noconfirm --clean --windowed \
-            --name "NS Port Builder" \
+            --name "NX2Apple" \
+            --icon "nspb_qt/assets/app_icon.ico" \
             --collect-submodules PySide6.QtCore \
             --collect-submodules PySide6.QtGui \
             --collect-submodules PySide6.QtWidgets \
+            --collect-submodules PySide6.QtSvg \
             --collect-submodules nspb_qt \
+            --hidden-import nspb_qt.app_update \
             --hidden-import nspb_qt.win.toolchain \
             --hidden-import nspb_qt.win.fetch \
             --hidden-import nspb_qt.win.sdk_fetch \
             --hidden-import nspb_qt.win.driver \
             --hidden-import nspb_qt.win.shim \
+            --hidden-import nspb_qt.win.mp_worker \
+            --hidden-import nspb_qt.win.big_result \
             --hidden-import nspb_qt.win.build_app \
+            --hidden-import nspb_qt.win.shell_export \
             --hidden-import nspb_qt.win.fix_ipa_modes \
             --hidden-import nspb_qt.win.doctor \
+            --hidden-import nspb_qt.win.love_shaders \
+            --hidden-import nspb_qt.win.arm64_emu \
+            --hidden-import nspb_qt.win.oodle_emu \
+            --hidden-import nspb_qt.win.gm_shaders \
+            --hidden-import nspb_qt.win.nro_emu \
+            --hidden-import nspb_qt.win.glslc_emu \
+            --hidden-import nspb_qt.win.defender \
             --collect-data PySide6 \
             --hidden-import PySide6.QtCore \
             --hidden-import PySide6.QtGui \
             --hidden-import PySide6.QtWidgets \
+            --hidden-import PySide6.QtSvg \
             --exclude-module PySide6.QtWebEngineCore \
             --exclude-module PySide6.QtWebEngineWidgets \
             --exclude-module PySide6.QtWebEngineQuick \
@@ -117,6 +384,9 @@ jobs:
             --exclude-module PySide6.QtGraphsWidgets \
             --add-data "../frontend/fonts/Manrope.ttf${PATHSEP}fonts" \
             --add-data "../frontend/fonts/Manrope-OFL.txt${PATHSEP}fonts" \
+            --add-data "../frontend/l10n${PATHSEP}l10n" \
+            --add-data "shell_template${PATHSEP}shell_template" \
+            --add-data "nspb_qt${PATHSEP}nspb_qt" \
             --paths . \
             run_gui.py
 
@@ -129,27 +399,58 @@ jobs:
           # so they go.
           cd frontend-qt/dist
           for drop in Qt6Pdf Qt6Quick Qt6QuickWidgets Qt6Qml Qt6QmlModels Qt6QmlWorkerScript Qt6VirtualKeyboard; do
-            rm -f "NS Port Builder/$drop.dll" 2>/dev/null || true
+            rm -f "NX2Apple/$drop.dll" 2>/dev/null || true
           done
-          du -sh "NS Port Builder" 2>/dev/null || true
+          du -sh "NX2Apple" 2>/dev/null || true
 
       - name: Package
         shell: bash
         run: |
           cd frontend-qt/dist
-          cp -r ../wheels "NS Port Builder/wheels"
-          powershell -Command "Compress-Archive -Path 'NS Port Builder' -DestinationPath '../NS-Port-Builder-qt-windows-x64.zip'"
+          cp -r ../wheels "NX2Apple/wheels"
+          # The engine tree goes inside the app folder, where the launcher finds it at
+          # <exe_dir>/engine (and also at <exe_dir>/../engine) and skips the repo/sync route entirely.
+          # Refresh .engine-files after Windows tools (nx_extract.exe, dmsh_xlate.dll, spirv-cross.exe,
+          # glslangValidator.exe, arm32_xlate.exe) were added so bundled pruning keeps them and drops stale upgrade files.
+          python ../../tools/engine.py tree-manifest --out ../../engine-tree
+          cp -r ../../engine-tree "NX2Apple/engine"
+          NSPB_PACKAGED_BUNDLE_DIR="$PWD/NX2Apple/_internal" \
+          NSPB_ENGINE_DIR="$PWD/NX2Apple/engine" \
+          QT_QPA_PLATFORM=offscreen \
+            python -X faulthandler -m unittest discover -s ../tests -p "test_swift_parity.py" -v
+          powershell -Command "Compress-Archive -Path 'NX2Apple' -DestinationPath '../NX2Apple-windows-x64.zip'"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: NS-Port-Builder-qt-windows-x64
-          path: frontend-qt/NS-Port-Builder-qt-windows-x64.zip
+          name: NX2Apple-windows-x64
+          path: frontend-qt/NX2Apple-windows-x64.zip
           if-no-files-found: error
 
-      # Deliberately NOT attached to the release. Two reasons, both from real reports:
-      #  - the Windows build is still in testing. Shipping it on every tag put a 84 MB download
-      #    in front of users who could not use it, and it contradicted the release notes that
-      #    said the Windows front end was not ready;
-      #  - the Qt macOS build has no advantage over the native SwiftUI app on the same machine,
-      #    so a second macOS download only creates a way to pick the worse one.
-      # The artifacts above stay available under Actions for anyone testing the Windows path.
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          v="${TAG#v}"
+          if [[ "$v" =~ ^(.+)-rc([1-9][0-9]*)$ ]]; then
+            ver="${BASH_REMATCH[1]}"
+            rc="${BASH_REMATCH[2]}"
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --prerelease --latest=false --verify-tag \
+                --title "NX2Apple $ver release candidate $rc" \
+                --notes "Release candidate $rc of NX2Apple $ver."
+            fi
+          else
+            # On a final tag, wait briefly for build-mac-app.yml to create the release with its full notes if both run in parallel
+            for _ in $(seq 1 30); do
+              gh release view "$TAG" >/dev/null 2>&1 && break
+              sleep 10
+            done
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --verify-tag --title "$TAG" --notes "NX2Apple $TAG"
+            fi
+          fi
+          gh release upload "$TAG" frontend-qt/NX2Apple-windows-x64.zip --clobber

@@ -14,7 +14,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: A tool that measures the disk and time cost of a recompiled game, so that the choice of how to lower it rests on numbers
 Issue: Sunshine-Off/NX2Linux#18
-
 ---
  dm/tools/aot_cost.py            | 255 ++++++++++++++++++++++++++++++++
  dm/tools/tests/test_aot_cost.py | 140 ++++++++++++++++++
@@ -24,7 +23,7 @@ Issue: Sunshine-Off/NX2Linux#18
 
 diff --git a/dm/tools/aot_cost.py b/dm/tools/aot_cost.py
 new file mode 100644
-index 00000000..4c731146
+index 000000000..4c7311464
 --- /dev/null
 +++ b/dm/tools/aot_cost.py
 @@ -0,0 +1,255 @@
@@ -285,7 +284,7 @@ index 00000000..4c731146
 +if __name__ == '__main__': sys.exit(main())
 diff --git a/dm/tools/tests/test_aot_cost.py b/dm/tools/tests/test_aot_cost.py
 new file mode 100644
-index 00000000..79414d20
+index 000000000..79414d206
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_cost.py
 @@ -0,0 +1,140 @@

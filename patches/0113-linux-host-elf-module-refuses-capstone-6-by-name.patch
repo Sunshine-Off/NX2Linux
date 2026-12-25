@@ -9,7 +9,6 @@ capstone_md() checks the major version (Capstone 6 renamed CS_ARCH_ARM64) and ra
 Upstream-Status: fork-only
 Reason: The module loader names a Capstone 6 install instead of failing on a missing name, and the failure cases are tested
 Issue: Sunshine-Off/NX2Linux#9
-
 ---
  dm/tools/elf_module.py                |  16 +++-
  dm/tools/tests/test_linux_failures.py | 113 ++++++++++++++++++++++++++
@@ -17,7 +16,7 @@ Issue: Sunshine-Off/NX2Linux#9
  create mode 100644 dm/tools/tests/test_linux_failures.py
 
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index 0e83fe5..9fe743b 100644
+index 0e83fe5c4..9fe743b9d 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -96,12 +96,20 @@ def read_relocs(img, dynamic):
@@ -56,7 +55,7 @@ index 0e83fe5..9fe743b 100644
              targets = set()
 diff --git a/dm/tools/tests/test_linux_failures.py b/dm/tools/tests/test_linux_failures.py
 new file mode 100644
-index 0000000..d699bed
+index 000000000..d699bed22
 --- /dev/null
 +++ b/dm/tools/tests/test_linux_failures.py
 @@ -0,0 +1,113 @@

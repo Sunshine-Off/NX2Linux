@@ -8,7 +8,10 @@
 name: tests
 
 on:
+  # Explicit types: omit `ready_for_review` so promoting an already-tested draft PR does not rerun the same SHA.
+  # Not `edited` or `labeled`: GitHub sends `edited` when it retargets a stack, and a second run for the same head only cancels the first.
   pull_request:
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   workflow_dispatch:
@@ -16,15 +19,17 @@ on:
 permissions:
   contents: read
 
+# A newer run for the same pull request replaces the older one, which is cancelled, and the newer one reports. Pushes to refs/heads/main share
+# <workflow>-main so superseded main runs cancel in progress. Release tags (v*) and workflow_dispatch keep their own run_id with cancel-in-progress: false.
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 env:
   GAME: 010015100B514000   # Super Mario Bros. Wonder: the profile the host and gfx tests are built for (any profile does; the tests are about code, not the game)
   # One toolchain everywhere (upstream's dm/tools/tests/test_ci_toolchain.py keeps the name in step
-  # with README and the NSP script): the xcode-27 image is GitHub-hosted, arm64, macOS 27 + Xcode 27.1.
-  DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+  # with README and the NSP script): the xcode-27 image is GitHub-hosted, arm64, macOS 27 + Xcode 27.2.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 defaults:
   run:
@@ -32,52 +37,105 @@ defaults:
 
 # Actions are pinned to commit SHAs (the tag in the comment): a tag can be moved, a SHA cannot. Dependabot (github-actions) can raise them.
 jobs:
+  # Stacks: the maintainers open one PR per step, each based on the head branch of the one below. The heavy jobs (the ones that take an
+  # xcode-27 runner) run on the tip of a stack only, see .github/scripts/stack_tip.py and CONTRIBUTING.md, "CI on stacks". The PRs below
+  # the tip report these jobs as skipped by a job-level if, which counts as passed. Never skip a workflow as a whole: its required checks
+  # would never report and the merge of the stack would wait for them. A failed lookup counts as the tip.
+  stack:
+    name: Stack (is this the tip?)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      is_tip: ${{ steps.tip.outputs.is_tip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+        run: python3 .github/scripts/stack_tip.py
+
   # Which areas the change touches, so a launcher-only or Qt-only PR skips the engine jobs on the scarce xcode-27 runners.
   # Everything but a pull request (push to main, workflow_dispatch) reports every area as changed. So does any failure to
   # find the diff. The jobs that wait for this one run when it did not succeed, so a broken filter never skips a check.
   # The five required checks (patch-queue, launcher, launcher-qt, tool-tests, triage-scripts) either do not wait for it
   # or are skipped by a job-level if, never by a paths: filter on the workflow (no run would leave the check pending).
+  # The diff is taken against the default branch, not the PR's base: the tip of a stack then counts the changes of every PR below it,
+  # whose own heavy jobs were skipped.
   changes:
     name: Changed areas
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       engine: ${{ steps.diff.outputs.engine }}
+      launcher: ${{ steps.diff.outputs.launcher }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Which areas changed
         id: diff
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           engine=true
+          launcher=true
           if [ "$EVENT" = pull_request ]; then
-            if git fetch --no-tags --depth=1 origin "$BASE" && files=$(git diff --name-only "$BASE" HEAD); then
+            files=''
+            complete=false
+            for page in 1 2 3; do
+              got=$(gh api "repos/$REPO/compare/$DEFAULT_BRANCH...$HEAD_SHA?per_page=100&page=$page" --jq '.files[].filename') || { files=''; break; }
+              files="$files$got"$'\n'
+              [ "$(echo "$got" | grep -c .)" -lt 100 ] && { complete=true; break; }
+            done
+            if [ "$complete" = true ]; then
               echo "$files"
               # What the engine jobs read: engine/ is made from .upstream-ref and patches/ by tools/engine.py (dm/, scripts/ and docs/ are
               # listed in case a change reaches them), the iOS shell package, and this file. A launcher (frontend/) or Qt (frontend-qt/)
               # change alone leaves them out. Anything else (docs, .github/scripts) is no input of theirs either.
-              if echo "$files" | grep -Eq '^(dm/|scripts/|docs/|ref/|patches/|tools/|\.upstream-ref$|frontend-ios/|\.github/workflows/tests\.yml$)'; then
+              if echo "$files" | grep -Eq '^(dm/|scripts/|docs/|ref/|patches/|tools/|\.upstream-ref$|frontend-ios/|\.github/workflows/tests\.yml$|\.github/scripts/(build_gfx_tests_ci|run_host_tests_ci)\.py$)'; then
                 engine=true
               else
                 engine=false
               fi
+              # What the Mac launcher job (frontend, swift test) reads: frontend/ (except frontend/l10n/, whose rules and keys are checked on
+              # ubuntu-latest by launcher-qt's test_localization_*.py and patch-queue's test_l10n_shell_catalogs.py / test_launcher_texts.py,
+              # and top-level frontend/*.md docs), the synced engine (.upstream-ref, patches/, tools/engine.py, dm/, scripts/), and this file.
+              # A Windows-only (frontend-qt/), l10n-only, or top-level frontend doc change skips the xcode-27 runner.
+              if echo "$files" | grep -v -E '^frontend/(l10n/|[^/]+\.[mM][dD]$|README[^/]*$)' | grep -Eq '^(frontend/|frontend-ios/Shell/|dm/|scripts/|patches/|tools/engine\.py$|\.upstream-ref$|\.github/workflows/tests\.yml$|\.github/scripts/run_swift_tests_sharded\.py$)'; then
+                launcher=true
+              else
+                launcher=false
+              fi
             else
-              echo "::warning::No diff against the base, so every area counts as changed"
+              echo "::warning::No complete diff against $DEFAULT_BRANCH, so every area counts as changed"
             fi
           fi
           echo "engine=$engine" >> "$GITHUB_OUTPUT"
-          echo "engine=$engine"
+          echo "launcher=$launcher" >> "$GITHUB_OUTPUT"
+          echo "engine=$engine launcher=$launcher"
 
   tool-tests:
     name: Tool tests
     runs-on: xcode-27
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
-    timeout-minutes: 15
+    needs: [stack, changes]
+    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
+    timeout-minutes: 25   # upstream 0b5fd60 has 260 test files here, a full run takes about 17 minutes
     defaults:
       run:
         working-directory: engine
@@ -98,32 +156,148 @@ jobs:
       # The shader translator's tests (test_image_atomic_bounds, test_dmsh_geometry) run the committed translator on synthetic Maxwell shaders, then spirv-val and the committed spirv-cross:
       # one translation chain serves every game, so these are what checks a translator change on games its author does not own (GitHub issue #272). Compiling their MSL with
       # Metal (DMSH_TEST_METAL=1) and running it on the GPU (DMSH_TEST_GPU=1) stay local.
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'   # dm/gfx/tools/dmsh_xlate_bin targets net10.0
-      - name: Install spirv-val   # spirv-cross is the in-repo build (dm/gfx/tools/spirv_cross_bin)
+      - name: Install spirv-val and glslangValidator   # spirv-cross is the in-repo build (dm/gfx/tools/spirv_cross_bin)
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
-        run: brew install spirv-tools
+        run: brew install spirv-tools glslang
+      - name: Metal compiler for the synthetic shader tests (no GPU needed)
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx metal --version
+          xcrun -sdk iphoneos metal --version
       - name: Run the test files
         env:
           DM_GAME: ${{ env.GAME }}   # test_tbdr_budget runs a tool that needs a profile
           DMSH_TEST_XLATE: ${{ github.workspace }}/engine/dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate
+          DM_SHELL_PACKAGE: ${{ github.workspace }}/frontend-ios
         run: |
+          # Job-level run defaults can leave this step on bash -e, without pipefail.
+          # Run independent unittest files in parallel, preserve per-file logs, and keep running after failures.
+          set -o pipefail
           mkdir -p logs
-          failed=0
-          for f in dm/tools/tests/test_*.py dm/ios/tests/test_*.py dm/gfx/tests/test_*.py; do
-            echo "::group::$f"
-            python -m unittest -v "$f" 2>&1 | tee "logs/$(basename "$f").log" || { echo "::error::$f failed"; failed=1; }
-            echo "::endgroup::"
-          done
-          exit $failed
+          python - <<'PY'
+          import concurrent.futures
+          import glob
+          import os
+          import subprocess
+          import sys
+          import threading
+          from pathlib import Path
+
+          files = sorted(
+              glob.glob('dm/tools/tests/test_*.py')
+              + glob.glob('dm/ios/tests/test_*.py')
+              + glob.glob('dm/gfx/tests/test_*.py')
+          )
+          # Schedule larger test files first to avoid tail latency across parallel workers.
+          # Keep real subprocess SIGTERM timing and hdiutil disk-image tests strictly serial
+          # relative to one another, running in one dedicated serial lane starting at t=0.
+          serial_names = {
+              'test_bench.py',
+              'test_build_seed_zstd.py',
+              'test_nsp_mac_app.py',
+              'test_proc_group.py',
+              'test_pso_archive.py',
+              'test_regress.py',
+              'test_romfs_startup.py',
+          }
+          parallel_files = [p for p in files if os.path.basename(p) not in serial_names]
+          serial_files = [p for p in files if os.path.basename(p) in serial_names]
+          parallel_files.sort(key=lambda p: (-os.path.getsize(p), p))
+          serial_files.sort(key=lambda p: (-os.path.getsize(p), p))
+          ncpu = os.cpu_count() or 3
+          if serial_files:
+              workers = min(6, max(2, ncpu - 1))
+          else:
+              workers = min(6, max(2, ncpu))
+
+          def run_one(path: str) -> tuple[str, int, str]:
+              env = os.environ.copy()
+              parent = os.path.dirname(path)
+              prev = env.get('PYTHONPATH', '')
+              env['PYTHONPATH'] = f'{parent}{os.pathsep}{prev}' if prev else parent
+              res = subprocess.run(
+                  ['python', '-m', 'unittest', '-v', path],
+                  env=env,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              return path, res.returncode, res.stdout
+
+          report_lock = threading.Lock()
+          failed = 0
+
+          def report(path: str, rc: int, out: str) -> int:
+              log_err = None
+              try:
+                  (Path('logs') / f'{os.path.basename(path)}.log').write_text(out, encoding='utf-8')
+              except OSError as exc:
+                  log_err = str(exc)
+              with report_lock:
+                  print(f'::group::{path}', flush=True)
+                  if out:
+                      sys.stdout.write(out)
+                      if not out.endswith('\n'):
+                          sys.stdout.write('\n')
+                  if log_err is not None:
+                      print(f'failed to write log for {path}: {log_err}', flush=True)
+                  err = 1 if (rc != 0 or log_err is not None) else 0
+                  if err:
+                      print(f'::error::{path} failed', flush=True)
+                  print('::endgroup::', flush=True)
+              return err
+
+          def run_serial_lane(paths: list[str]) -> int:
+              lane_failed = 0
+              for path in paths:
+                  lane_failed |= report(*run_one(path))
+              return lane_failed
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=workers + (1 if serial_files else 0)) as pool:
+              serial_fut = pool.submit(run_serial_lane, serial_files) if serial_files else None
+              futs = [pool.submit(run_one, f) for f in parallel_files]
+              for fut in concurrent.futures.as_completed(futs):
+                  failed |= report(*fut.result())
+              if serial_fut is not None:
+                  failed |= serial_fut.result()
+          sys.exit(failed)
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: logs-tool-tests
           path: engine/logs
           retention-days: 7
+
+  # The notes of a final release live in release-notes/vX.Y.Z.md and are merged before the tag (RELEASING.md, "Release notes"). A pull request that changes
+  # one is linted here: no emojis or symbols, no semicolons or dashes, English then Chinese, no template leftovers. Nothing runs when no notes file changed.
+  release-notes:
+    name: Release notes lint (release-notes/*.md)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint the changed notes files
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          files=$(git diff --name-only --diff-filter=d "$BASE" HEAD -- 'release-notes/*.md')
+          if [ -z "$files" ]; then
+            echo "No release notes file changed"
+            exit 0
+          fi
+          echo "$files"
+          echo "$files" | xargs python3 tools/release_notes.py check
 
   patch-queue:
     name: Patch queue (series applies to the pin, tool tests, dry bump against seedds main, issues #123 and #214)
@@ -148,20 +322,75 @@ jobs:
       - name: Engine (tools/engine.py sync, issue #214; the tool tests read engine/)
         run: python tools/engine.py sync
       - name: Install ripgrep (the engine/ search test)
-        run: sudo apt-get install -y -qq ripgrep > /dev/null
+        run: |
+          if ! command -v rg > /dev/null
+          then
+            arch=$(uname -m)
+            rg_ver="15.1.0"
+            if [ "$arch" = "x86_64" ]
+            then
+              rg_target="x86_64-unknown-linux-musl"
+              rg_sha="1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599"
+            elif [ "$arch" = "aarch64" ] || [ "$arch" = "arm64" ]
+            then
+              rg_target="aarch64-unknown-linux-gnu"
+              rg_sha="2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e"
+            else
+              rg_target=""
+              rg_sha=""
+            fi
+            installed=0
+            if [ -n "$rg_target" ]
+            then
+              rg_url="https://github.com/BurntSushi/ripgrep/releases/download/$rg_ver/ripgrep-$rg_ver-$rg_target.tar.gz"
+              rg_tmp=$(mktemp -d)
+              if curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors "$rg_url" -o "$rg_tmp/rg.tar.gz"
+              then
+                if command -v sha256sum > /dev/null
+                then
+                  got_sha=$(sha256sum "$rg_tmp/rg.tar.gz" | awk '{print $1}')
+                else
+                  got_sha=$(shasum -a 256 "$rg_tmp/rg.tar.gz" | awk '{print $1}')
+                fi
+                if [ "$got_sha" != "$rg_sha" ]
+                then
+                  echo "ripgrep sha256 is $got_sha, expected $rg_sha" >&2
+                  rm -rf "$rg_tmp"
+                  exit 1
+                fi
+                tar -xzf "$rg_tmp/rg.tar.gz" -C "$rg_tmp" "ripgrep-$rg_ver-$rg_target/rg"
+                rg_bin="${RUNNER_TEMP:-/tmp}/ripgrep-bin"
+                mkdir -p "$rg_bin"
+                install -m 0755 "$rg_tmp/ripgrep-$rg_ver-$rg_target/rg" "$rg_bin/rg"
+                export PATH="$rg_bin:$PATH"
+                if [ -n "${GITHUB_PATH:-}" ]
+                then
+                  echo "$rg_bin" >> "$GITHUB_PATH"
+                fi
+                installed=1
+              fi
+              rm -rf "$rg_tmp"
+            fi
+            if [ "$installed" != "1" ]
+            then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq ripgrep > /dev/null
+            fi
+          fi
+          rg --version
       - name: Install the signing tool's package (tools/release_manifest.py)
         run: python -m pip install -r tools/requirements-release.txt
       - name: Patch, engine and release tool tests
-        run: python -m unittest -v tools/tests/test_patches.py tools/tests/test_engine.py tools/tests/test_release_manifest.py
+        run: python -m unittest -v tools/tests/test_patches.py tools/tests/test_engine.py tools/tests/test_verify_env_switches.py tools/tests/test_release_manifest.py tools/tests/test_release_notes.py tools/tests/test_app_version.py tools/tests/test_l10n_shell_catalogs.py tools/tests/test_launcher_texts.py tools/tests/test_githooks.py tools/tests/test_run_swift_tests_sharded.py
       - name: Dry bump to seedds main (report only)
         run: python tools/engine.py bump --dry --to main || true
 
   build:
     name: Build check (Mac host, gfx tests, iOS sources)
     runs-on: xcode-27
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
-    timeout-minutes: 40
+    needs: [stack, changes]
+    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: engine
@@ -187,23 +416,30 @@ jobs:
           find dm/host/gen/vpx -name '*.a' -exec touch {} +
       - name: Mac host for three profiles (Vulkan, NVN, OpenGL)
         run: |
+          set -o pipefail
           mkdir -p logs
-          # Wonder: NVN; Hades: Vulkan; Digimon Story Cyber Sleuth: OpenGL. The second and third reuse the libvpx build in dm/host/gen/vpx.
+          ncpu=$(sysctl -n hw.ncpu)
+          # Wonder: NVN, Hades: Vulkan, Digimon Story Cyber Sleuth: OpenGL. The second and third reuse the libvpx build in dm/host/gen/vpx.
           for g in 010015100B514000 0100535012974000 010014E00DB56000; do
             echo "::group::dmhost $g"
-            make -C dm/host GAME=$g -j3 dmhost 2>&1 | tee "logs/dmhost-$g.log"
+            make -C dm/host GAME=$g -j"$ncpu" dmhost 2>&1 | tee "logs/dmhost-$g.log"
             test -x dm/host/dmhost
             echo "::endgroup::"
           done
       - name: Every gfx test compiled, not run
         run: |
+          set -o pipefail
           mkdir -p logs
-          cd dm/gfx/tests
-          tests=$(sed -n 's/^\(t_[a-z0-9_]*\):.*/\1/p' Makefile | sort -u)
-          echo "$tests" | tr '\n' ' '; echo
-          make GAME="$GAME" -j3 $tests 2>&1 | tee ../../../logs/gfx-tests-build.log
+          ncpu=$(sysctl -n hw.ncpu)
+          # Compile-only syntax/type/warning check using -O0 (preserving all warning flags, never using .pch)
+          # while reusing shared precompiled objects (including ../nvn/nvn_mtl.m) in one unified make -j.
+          # Optimizer warnings at -O2 are covered by the three dmhost profile builds above.
+          make -C dm/host game_profile host_msl GAME="$GAME"
+          python3 ../.github/scripts/build_gfx_tests_ci.py --game "$GAME" --tests-dir dm/gfx/tests --jobs "$ncpu" 2>&1 | tee logs/gfx-tests-build.log
       - name: iOS host sources compiled for the iPhone SDK (no signing, no Xcode project)
-        run: python3 dm/ios/tools/compile_check.py 2>&1 | tee logs/ios-compile.log
+        run: |
+          set -o pipefail
+          python3 dm/ios/tools/compile_check.py 2>&1 | tee logs/ios-compile.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -213,8 +449,11 @@ jobs:
 
   launcher:
     name: Mac launcher (frontend, swift test)
+    needs: [stack, changes]
+    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.launcher == 'true') }}
     runs-on: xcode-27
-    timeout-minutes: 20
+    # Pull requests build debug once and run ~1,700 XCTest cases (~21m). Pushes to main also run `swift build -c release` (~9m) first, which can exceed 30m.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,11 +461,12 @@ jobs:
       - name: Engine (tools/engine.py sync, issue #214; the launcher's tests read engine/)
         run: python3 tools/engine.py sync
       # swift test builds the package in debug, so a pull request does not build it again. The release build (optimizer, whole-module
-      # compile, the code outside #if DEBUG) runs on main and on tags. build-mac-app.yml also builds the release for a PR that touches frontend/.
+      # compile, the code outside #if DEBUG) runs on main and on tags. build-mac-app.yml builds the release app for a PR that changes the packaging.
       - name: Release build
         if: ${{ github.event_name != 'pull_request' }}
         working-directory: frontend
         run: |
+          set -o pipefail
           mkdir -p ../logs
           swift build -c release 2>&1 | tee ../logs/launcher-build.log
       # The opt-in tests (a real games folder, the README screenshots, the visual QA capture) skip without their variables; the process
@@ -234,8 +474,9 @@ jobs:
       - name: Tests
         working-directory: frontend
         run: |
+          set -o pipefail
           mkdir -p ../logs
-          swift test 2>&1 | tee ../logs/launcher-tests.log
+          python3 ../.github/scripts/run_swift_tests_sharded.py --package-path . --shards 3 --log-file ../logs/launcher-tests.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -259,16 +500,10 @@ jobs:
       # Pure Python: the Windows toolchain, IPA and shim logic with the system calls mocked; the few tests that need PySide6 skip without it
       - name: Engine (tools/engine.py sync, issue #214; some tests read engine/)
         run: python tools/engine.py sync
+      - name: Install the Python packages the Windows build imports
+        run: "python -m pip install --only-binary=:all: lz4==4.4.5 capstone==5.0.9 unicorn==2.1.4"
       - name: Tests
         run: python -m unittest discover -s frontend-qt/tests -v
-      # The Qt table is generated from the SwiftUI one and says so at its top. A string added to
-      # Localization.swift without regenerating it left 18 keys missing here for a day (a source run
-      # of the Qt app shows those as raw keys), so the regeneration is the check: any difference
-      # means the committed table is stale.
-      - name: The Qt language table matches Localization.swift
-        run: |
-          python frontend-qt/gen_localization.py
-          git diff --exit-code -- frontend-qt/nspb_qt/localization.py
 
   triage-scripts:
     name: Triage script tests (.github/scripts)
@@ -293,8 +528,8 @@ jobs:
   engine-checks:
     name: Host tests, iOS shell package and unsigned iOS app
     runs-on: xcode-27
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
+    needs: [stack, changes]
+    if: ${{ !cancelled() && (needs.stack.result != 'success' || needs.stack.outputs.is_tip == 'true') && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
     timeout-minutes: 60
     defaults:
       run:
@@ -303,46 +538,66 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The views, the host layer (catalogue from embedded frameworks, the engine launch plan, settings, bookmarks) and the
-      # controller mapping, on the Mac (the package also builds for macOS); the UI tests need a Simulator and stay local
-      - name: iOS shell package (frontend-ios, swift test)
-        working-directory: frontend-ios
-        run: |
-          mkdir -p ../logs
-          swift test 2>&1 | tee ../logs/shell-package-tests.log
       - name: Engine (tools/engine.py sync, issue #214)
         id: sync
         if: ${{ !cancelled() }}
         working-directory: .
         run: python3 tools/engine.py sync
+      - name: Cache the libvpx build (dm/host/gen/vpx)
+        id: vpx
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/dm/host/gen/vpx
+          key: libvpx-${{ runner.os }}-${{ runner.arch }}-${{ env.DEVELOPER_DIR }}-${{ hashFiles('engine/dm/third_party/libvpx/**', 'engine/dm/host/Makefile', 'engine/dm/mac/min_os.mk') }}
+      - name: Mark the cached libvpx objects as current
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' && steps.vpx.outputs.cache-hit == 'true' }}
+        run: |
+          find dm/host/gen/vpx -name '*.o' -exec touch {} +
+          find dm/host/gen/vpx -name '*.a' -exec touch {} +
+      # The views, the host layer (catalogue from embedded frameworks, the engine launch plan, settings, bookmarks) and the
+      # controller mapping, on the Mac. The language-row contract test reads the synced engine. The UI tests need a Simulator and stay local.
+      - name: iOS shell package (frontend-ios, swift test)
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        working-directory: frontend-ios
+        run: |
+          set -o pipefail
+          mkdir -p ../logs
+          swift test 2>&1 | tee ../logs/shell-package-tests.log
       - name: Host unit tests (dm/host/tests)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
+          set -o pipefail
           mkdir -p logs
-          make -C dm/host/tests GAME="$GAME" -j3 run 2>&1 | tee logs/host-tests.log
+          python3 ../.github/scripts/run_host_tests_ci.py --game "$GAME" --tests-dir dm/host/tests --jobs "$(sysctl -n hw.ncpu)" 2>&1 | tee logs/host-tests.log
       - name: ThreadSanitizer (audio, HID and guest memory)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
-          make -C dm/host/tests GAME="$GAME" -j3 tsan memory-tsan 2>&1 | tee logs/tsan.log
+          set -o pipefail
+          make -C dm/host/tests GAME="$GAME" -j"$(sysctl -n hw.ncpu)" tsan memory-tsan 2>&1 | tee logs/tsan.log
       - name: Thermal cap and ThreadSanitizer (concurrent frame-cap readers)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
-          make -C dm/gfx/tests GAME="$GAME" -j3 check_t_thermal thermal-tsan 2>&1 | tee logs/thermal.log
+          set -o pipefail
+          make -C dm/gfx/tests GAME="$GAME" -j"$(sysctl -n hw.ncpu)" check_t_thermal thermal-tsan 2>&1 | tee logs/thermal.log
       - name: CPU texture layout and deswizzle tests
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
+          set -o pipefail
           make -C dm/gfx/tex/tests t_tex 2>&1 | tee logs/texture-build.log
           dm/gfx/tex/tests/t_tex 2>&1 | tee logs/texture-tests.log
       - name: CPU-only gfx tests (dm/gfx/tests)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
+          set -o pipefail
           mkdir -p logs
+          ncpu=$(sysctl -n hw.ncpu)
           cd dm/gfx/tests
-          make GAME="$GAME" -j3 t_perf_order
+          make GAME="$GAME" -j"$ncpu" t_perf_order
           ./t_perf_order --cpu 2>&1 | tee ../../../logs/t_perf_order.log
-          make GAME="$GAME" -j3 perf-order-tsan 2>&1 | tee ../../../logs/t_perf_order-tsan.log
-          tests="t_dirty_slots t_dirty_race t_tex_layout t_pace t_fstep t_link_ticks t_cpu_tex t_hmap t_cover t_pso_skey t_refl t_rt_range_ro t_present_rescue t_gpuprof"
-          make GAME="$GAME" -j3 $tests 2>&1 | tee ../../../logs/gfx-build.log
+          make GAME="$GAME" -j"$ncpu" perf-order-tsan 2>&1 | tee ../../../logs/t_perf_order-tsan.log
+          tests="t_dirty_slots t_dirty_race t_tex_layout t_pace t_fstep t_link_ticks t_cpu_tex t_hmap t_pso_skey t_refl t_present_rescue t_gpuprof t_rt_recycle_policy"
+          make GAME="$GAME" -j"$ncpu" $tests 2>&1 | tee ../../../logs/gfx-build.log
           failed=0
           for t in $tests; do
             echo "::group::$t"
@@ -351,29 +606,40 @@ jobs:
             if [ "$rc" != 0 ]; then echo "::error::$t failed"; failed=1; fi
           done
           exit $failed
-      - name: Direct OpenGL imports and EGL lookup (no GPU)
+      - name: Direct OpenGL imports and EGL lookup (CPU checks)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: make -C dm/gfx/tests GAME="$GAME" gl-imports 2>&1 | tee logs/gl-imports.log
+        run: |
+          set -o pipefail
+          make -C dm/gfx/tests GAME="$GAME" gl-imports-cpu 2>&1 | tee logs/gl-imports.log
       - name: Install XcodeGen
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: command -v xcodegen || brew install xcodegen
       - name: Build the production iOS project with synthetic inputs
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
+          set -o pipefail
           mkdir -p logs
           python3 dm/ios/tools/build_smoke.py --output "$RUNNER_TEMP/ios-smoke" 2>&1 | tee logs/ios-build.log
       # Route C M1 (docs/launcher-c-plan.md): XcodeGen and xcodebuild of the DmGame framework target from a synthetic Gen/.
       # test_framework_build.py's packaging half runs in tool-tests; its link half needs xcodegen, installed only here.
       - name: The game framework links the module sections (route C M1)
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: python3 -m unittest -v dm/ios/tests/test_framework_link.py 2>&1 | tee logs/framework-link.log
-      # Route C M2: build_shell.sh generates and builds the shell (host, frontend-ios package, a synthetic framework embedded and not
-      # linked). make_ext_font.py needs fontTools, which only this step installs
+        run: |
+          set -o pipefail
+          python3 -m unittest -v dm/ios/tests/test_framework_link.py 2>&1 | tee logs/framework-link.log
+      # Route C M2: frontend-ios/Shell/build_shell.sh generates and builds the shell (frontend-ios package, SegSnap, a synthetic framework
+      # embedded and not linked). make_ext_font.py needs fontTools, which only this step installs
       - name: The shell app embeds a game framework and builds (route C M2)
+        working-directory: .
+        env:
+          DM_SHELL_PACKAGE: ${{ github.workspace }}/frontend-ios
+          DM_ENGINE_DIR: ${{ github.workspace }}/engine
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: |
+          set -o pipefail
+          mkdir -p logs
           python3 -m pip install --user --break-system-packages fonttools > /dev/null
-          python3 -m unittest -v dm/ios/tests/test_shell_build.py 2>&1 | tee logs/shell-build.log
+          python3 -m unittest -v tools/tests/test_shell_build.py tools/tests/test_seg_snap.py 2>&1 | tee logs/shell-build.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

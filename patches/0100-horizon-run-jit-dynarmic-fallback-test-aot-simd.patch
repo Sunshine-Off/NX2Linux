@@ -3,20 +3,22 @@ From: shikosu <teovidal01@gmail.com>
 Date: Wed, 4 Nov 2026 00:03:06 +0100
 Subject: [PATCH] horizon_run: --jit (dynarmic fallback); test_aot_simd: faddp
  joins the known flag differences
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 Upstream-Status: pending
 Reason: NX2Linux milestone A: the dynarmic fallback could not be switched on from the runner; the faddp flag difference (patch 0008) was not in the frozen list
 Issue: none yet (NX2Linux, branch Téo/jalon-a-reproductibilite)
-
 ---
  dm/tools/horizon_run.py         | 7 ++++---
  dm/tools/tests/test_aot_simd.py | 2 +-
  2 files changed, 5 insertions(+), 4 deletions(-)
 
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 01d6d4b..c39729d 100644
+index 01d6d4b47..c39729db4 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -1,7 +1,7 @@
@@ -47,7 +49,7 @@ index 01d6d4b..c39729d 100644
      hz.attach()
      if a.display:
 diff --git a/dm/tools/tests/test_aot_simd.py b/dm/tools/tests/test_aot_simd.py
-index 7521457..36e48c3 100644
+index 75214579f..36e48c3c5 100644
 --- a/dm/tools/tests/test_aot_simd.py
 +++ b/dm/tools/tests/test_aot_simd.py
 @@ -287,7 +287,7 @@ class Batch(unittest.TestCase):

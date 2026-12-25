@@ -9,7 +9,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: AArch64 -> x86_64 recompilation (NX2Linux S7bis): the host side of Remill patch 0007, the guest counter read by 19 Xenoblade 2 sdk functions; tests use synthetic code, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/aot_runtime.cpp           |  7 ++++++
  dm/tools/tests/test_aot_sysregs.py | 38 ++++++++++++++++++++++++++++++
@@ -17,7 +16,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  create mode 100644 dm/tools/tests/test_aot_sysregs.py
 
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index de91bd3..5586a1c 100644
+index de91bd365..5586a1ca6 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -13,6 +13,7 @@
@@ -43,7 +42,7 @@ index de91bd3..5586a1c 100644
  namespace {
 diff --git a/dm/tools/tests/test_aot_sysregs.py b/dm/tools/tests/test_aot_sysregs.py
 new file mode 100644
-index 0000000..796c5f4
+index 000000000..796c5f4d3
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_sysregs.py
 @@ -0,0 +1,38 @@

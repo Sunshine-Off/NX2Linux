@@ -13,7 +13,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: Print the frames presented at chosen seconds of a run, so that an A B B A comparison leaves the loading out
 Issue: Sunshine-Off/NX2Linux#19
-
 ---
  dm/tools/horizon_run.py                  | 18 +++++++++-
  dm/tools/tests/test_horizon_run_marks.py | 45 ++++++++++++++++++++++++
@@ -21,7 +20,7 @@ Issue: Sunshine-Off/NX2Linux#19
  create mode 100644 dm/tools/tests/test_horizon_run_marks.py
 
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index dc8acdc8..c050e8bd 100644
+index dc8acdc87..c050e8bd1 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -2,8 +2,9 @@
@@ -66,7 +65,7 @@ index dc8acdc8..c050e8bd 100644
      report()   # the boot thread ended (nnMain returned or faulted); the other guest threads go on until the timer
 diff --git a/dm/tools/tests/test_horizon_run_marks.py b/dm/tools/tests/test_horizon_run_marks.py
 new file mode 100644
-index 00000000..17c9e748
+index 000000000..17c9e7482
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_run_marks.py
 @@ -0,0 +1,45 @@

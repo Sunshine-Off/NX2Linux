@@ -11,7 +11,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: S7bis: silent audio, time, first frames presented by Xenoblade Chronicles 2, and AOT runtime fixes found doing it; tests use synthetic code and fake guest memory, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/aot_runtime.cpp           | 35 +++++++++++++++++++++++-------
  dm/tools/jump_tables.py            | 14 +++++++++---
@@ -20,7 +19,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  4 files changed, 59 insertions(+), 11 deletions(-)
 
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 0327f49..ace4b8c 100644
+index 0327f49c1..ace4b8c2f 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -44,6 +44,17 @@ thread_local bool g_exit_requested;   // a service handler asked this guest thre
@@ -117,7 +116,7 @@ index 0327f49..ace4b8c 100644
      X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30)
  #undef X
 diff --git a/dm/tools/jump_tables.py b/dm/tools/jump_tables.py
-index 0124410..770b08f 100644
+index 012441041..770b08f49 100644
 --- a/dm/tools/jump_tables.py
 +++ b/dm/tools/jump_tables.py
 @@ -7,7 +7,7 @@ every dispatch left the recompiled code for the JIT. The compilers' shapes handl
@@ -149,7 +148,7 @@ index 0124410..770b08f 100644
      while k < (n or CAP):
          at = taddr + k * width
 diff --git a/dm/tools/tests/test_aot_sysregs.py b/dm/tools/tests/test_aot_sysregs.py
-index 5c061d9..53089ee 100644
+index 5c061d9a2..53089eebf 100644
 --- a/dm/tools/tests/test_aot_sysregs.py
 +++ b/dm/tools/tests/test_aot_sysregs.py
 @@ -56,6 +56,17 @@ class CacheMaintenance(unittest.TestCase):
@@ -171,7 +170,7 @@ index 5c061d9..53089ee 100644
          r, mem = self.run_word(DC_ZVA, self.BASE + 0x1A7)   # inside the block 0x180..0x1BF
          self.assertIsNone(r.get('fault'))
 diff --git a/dm/tools/tests/test_jump_tables.py b/dm/tools/tests/test_jump_tables.py
-index aae893b..6dea154 100644
+index aae893ba1..6dea15477 100644
 --- a/dm/tools/tests/test_jump_tables.py
 +++ b/dm/tools/tests/test_jump_tables.py
 @@ -101,4 +101,14 @@ class Tables(unittest.TestCase):

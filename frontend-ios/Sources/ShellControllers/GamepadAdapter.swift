@@ -20,7 +20,20 @@ public struct ConnectedController: Equatable, Sendable {
 /// hints draw that controller's own glyphs. Not part of the views: the host owns it and passes the actions on.
 @MainActor public final class GamepadAdapter {
     public var onInput: (ShellInput.Action, InputDevice) -> Void = { _, _ in }
+    /// A button or direction let go. The shell restarts its window for the system's echo of a controller button here,
+    /// since iPadOS sends that echo as the button comes up.
+    public var onRelease: (ShellInput.Action, InputDevice) -> Void = { _, _ in }
     public var onControllersChange: ([ConnectedController]) -> Void = { _ in }
+    /// Every state of any controller, for the button test. Nil (the default) reports none. Set, it reports the state of
+    /// the first controller at once, then each change of whichever controller moved, and again the first controller's
+    /// (nil with none left) when one connects or disconnects, so a controller that went away leaves nothing held.
+    public var onSnapshot: ((PadSnapshot?) -> Void)? {
+        didSet { reportFirstSnapshot() }
+    }
+    private func reportFirstSnapshot() {
+        guard let onSnapshot else { return }
+        onSnapshot(GCController.controllers().first.map { Self.snapshot(of: $0.physicalInputProfile, name: Self.name(of: $0)) })
+    }
 
     private var mapper = PadMapper()
     private var observers: [NSObjectProtocol] = []
@@ -75,12 +88,18 @@ public struct ConnectedController: Equatable, Sendable {
         for pad in GCController.controllers() {
             let id = Self.id(of: pad)
             let family = ControllerFamily(productCategory: pad.productCategory)
+            let name = Self.name(of: pad)
             pad.physicalInputProfile.valueDidChangeHandler = { [weak self] profile, _ in
                 let state = Self.state(of: profile)
-                MainActor.assumeIsolated { self?.read(state, controller: id, family: family) }
+                let snapshot = Self.snapshot(of: profile, name: name)
+                MainActor.assumeIsolated {
+                    self?.onSnapshot?(snapshot)
+                    self?.read(state, controller: id, family: family)
+                }
             }
         }
         publish()
+        reportFirstSnapshot()
     }
 
     private nonisolated static func state(of pad: GCPhysicalInputProfile) -> PadState {
@@ -97,9 +116,38 @@ public struct ConnectedController: Equatable, Sendable {
         return PadState(x: x, y: y, buttons: buttons)
     }
 
+    private nonisolated static func name(of pad: GCController) -> String { pad.vendorName ?? pad.productCategory }
+
+    /// Everything the button test draws, by GameController's names: buttonA is the bottom face button on the drawing.
+    private nonisolated static func snapshot(of pad: GCPhysicalInputProfile, name: String) -> PadSnapshot {
+        func pressed(_ name: String) -> Bool { pad.buttons[name]?.isPressed ?? false }
+        let names: [(String, PadElement)] = [(GCInputButtonA, .a), (GCInputButtonB, .b), (GCInputButtonX, .x), (GCInputButtonY, .y),
+                                             (GCInputLeftShoulder, .leftBumper), (GCInputRightShoulder, .rightBumper),
+                                             (GCInputLeftTrigger, .leftTrigger), (GCInputRightTrigger, .rightTrigger),
+                                             (GCInputLeftThumbstickButton, .leftStick), (GCInputRightThumbstickButton, .rightStick),
+                                             (GCInputButtonOptions, .view), (GCInputButtonMenu, .menu), (GCInputButtonHome, .home)]
+        var held = Set(names.filter { pressed($0.0) }.map(\.1))
+        if let dpad = pad.dpads[GCInputDirectionPad] {
+            if dpad.up.isPressed { held.insert(.up) }
+            if dpad.down.isPressed { held.insert(.down) }
+            if dpad.left.isPressed { held.insert(.left) }
+            if dpad.right.isPressed { held.insert(.right) }
+        }
+        func stick(_ name: String) -> CGPoint {
+            guard let s = pad.dpads[name] else { return .zero }
+            return CGPoint(x: Double(s.xAxis.value), y: Double(s.yAxis.value))
+        }
+        return PadSnapshot(name: name, pressed: held, leftStick: stick(GCInputLeftThumbstick), rightStick: stick(GCInputRightThumbstick),
+                           leftTrigger: Double(pad.buttons[GCInputLeftTrigger]?.value ?? 0),
+                           rightTrigger: Double(pad.buttons[GCInputRightTrigger]?.value ?? 0))
+    }
+
     private func read(_ state: PadState, controller: String, family: ControllerFamily) {
         let (pressed, released) = mapper.changes(controller: controller, state: state)
-        for action in released where repeating?.action == action && repeating?.controller == controller { stopRepeat() }
+        for action in released {
+            if repeating?.action == action && repeating?.controller == controller { stopRepeat() }
+            onRelease(action, .controller(family))
+        }
         for action in pressed {
             onInput(action, .controller(family))
             if PadMapper.isDirection(action) { startRepeat(action, controller: controller, family: family) }
@@ -128,10 +176,21 @@ public struct ConnectedController: Equatable, Sendable {
         let pads = GCController.controllers()
         onControllersChange(pads.enumerated().map { index, pad in
             let battery = pad.battery
-            let level = battery.map { Int(($0.batteryLevel * 100).rounded()) }
+            let category = pad.productCategory
+            // Same rule as ConsolePadSnapshot.batteryReading: unknown, or a paired Joy-Con stuck at the default 0 + discharging.
+            let pairedJoyCon: Bool = {
+                let c = category.lowercased().replacingOccurrences(of: "-", with: "")
+                return c.contains("joycon") && c.contains("l/r")
+            }()
+            let level: Int? = {
+                guard let battery else { return nil }
+                if battery.batteryState == .unknown { return nil }
+                if battery.batteryState == .discharging, battery.batteryLevel == 0, pairedJoyCon { return nil }
+                return Int((battery.batteryLevel * 100).rounded())
+            }()
             return ConnectedController(id: Self.id(of: pad), name: pad.vendorName ?? pad.productCategory,
-                                       player: index + 1, family: ControllerFamily(productCategory: pad.productCategory),
-                                       batteryPercent: battery?.batteryState == .unknown ? nil : level,
+                                       player: index + 1, family: ControllerFamily(productCategory: category),
+                                       batteryPercent: level,
                                        charging: battery?.batteryState == .charging)
         })
     }

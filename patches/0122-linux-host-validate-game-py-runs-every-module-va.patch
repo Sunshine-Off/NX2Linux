@@ -16,7 +16,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: One command and one table for the module_validate.py steps on a game's modules, so the XC2 validation is a run and a read
 Issue: Sunshine-Off/NX2Linux#15
-
 ---
  dm/tools/tests/test_validate_game.py | 144 +++++++++++++++++++++++++++
  dm/tools/validate_game.py            | 139 ++++++++++++++++++++++++++
@@ -26,7 +25,7 @@ Issue: Sunshine-Off/NX2Linux#15
 
 diff --git a/dm/tools/tests/test_validate_game.py b/dm/tools/tests/test_validate_game.py
 new file mode 100644
-index 00000000..54ebbf8f
+index 000000000..54ebbf8f5
 --- /dev/null
 +++ b/dm/tools/tests/test_validate_game.py
 @@ -0,0 +1,144 @@
@@ -176,7 +175,7 @@ index 00000000..54ebbf8f
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/validate_game.py b/dm/tools/validate_game.py
 new file mode 100644
-index 00000000..4eb9e41f
+index 000000000..4eb9e41f1
 --- /dev/null
 +++ b/dm/tools/validate_game.py
 @@ -0,0 +1,139 @@

@@ -9,13 +9,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: timings of the queue thread (idle, busy, cpu) and of the game waiting on syncs
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_nvn.py | 12 ++++++++----
  1 file changed, 8 insertions(+), 4 deletions(-)
 
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index ac95195..15c6959 100644
+index ac9519527..15c695903 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -48,6 +48,7 @@ class Nvn:

@@ -17,7 +17,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: geometry, tessellation, compute, storage images, alpha test and DrawTexture on the Vulkan path
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_gpu.py            |  35 ++++-
  dm/tools/horizon_nvn.py            |  39 ++++-
@@ -28,7 +27,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  6 files changed, 575 insertions(+), 41 deletions(-)
 
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index 0ec4692..be934ad 100644
+index 0ec469234..be934ad5e 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
 @@ -23,13 +23,17 @@ class Blend(C.Structure):
@@ -114,7 +113,7 @@ index 0ec4692..be934ad 100644
          a = (C.c_uint64 * 6)(); self.lib.nx2gpu_stats(a)
          return dict(zip(('draws', 'flushes', 'skipped', 'images', 'shaders', 'pipelines'), a))
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 01d5cb4..4d139cf 100644
+index 01d5cb4c1..4d139cfac 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -112,6 +112,10 @@ class Nvn:
@@ -230,7 +229,7 @@ index 01d5cb4..4d139cf 100644
  @nvn('nvnCommandBufferDrawArrays')
  def _(n, r): rec(n, r, 'draw', {'kind': 'arrays', 'prim': r[1] & M32, 'first': s32(r[2]), 'count': s32(r[3]), 'base_instance': 0, 'instances': 1})
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index d69dc6d..5d83532 100644
+index d69dc6dab..5d8353269 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -43,8 +43,10 @@ DEPTH_FORMATS = {0x32, 0x33, 0x34, 0x35, 0x36}
@@ -594,7 +593,7 @@ index d69dc6d..5d83532 100644
          """The texture handle a shader texture slot reads: from the bound handle table (slot r of combined textures sits at c2 word 8 + 2 r, separate textures from word 90), or, for a bindless
          read, from the word of the uniform buffer the shader names"""
 diff --git a/dm/tools/nvn_spirv.py b/dm/tools/nvn_spirv.py
-index 59f00d2..4ba2804 100644
+index 59f00d2e9..4ba280459 100644
 --- a/dm/tools/nvn_spirv.py
 +++ b/dm/tools/nvn_spirv.py
 @@ -18,10 +18,21 @@ class TranslateError(Exception):
@@ -766,7 +765,7 @@ index 59f00d2..4ba2804 100644
 +    flat = head + [v for x in out for v in x]
 +    return struct.pack(f'<{len(flat)}I', *flat)
 diff --git a/dm/tools/nvn_state.py b/dm/tools/nvn_state.py
-index b5df9bc..475a541 100644
+index b5df9bc9d..475a54118 100644
 --- a/dm/tools/nvn_state.py
 +++ b/dm/tools/nvn_state.py
 @@ -44,8 +44,8 @@ VERTEX_ATTRIB = Spec('vertex_attrib', 4, [('fmt', 8), ('offset', 19), ('stream',
@@ -789,7 +788,7 @@ index b5df9bc..475a541 100644
 +                                   'SetSwizzle': lambda d, a: d.update(set_swizzle=1, swz_r=a[0], swz_g=a[1], swz_b=a[2], swz_a=a[3])}),
  }
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index a58f371..c3eeb2a 100644
+index a58f37155..c3eeb2ab2 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -17,6 +17,12 @@ layout(location=0) out vec4 o;

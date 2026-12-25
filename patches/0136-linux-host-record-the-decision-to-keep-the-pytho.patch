@@ -20,7 +20,7 @@ Issue: Sunshine-Off/NX2Linux#24
  1 file changed, 49 insertions(+)
 
 diff --git a/docs/linux/architecture.md b/docs/linux/architecture.md
-index 14495f0d..9866fcb0 100644
+index 14495f0d9..9866fcb06 100644
 --- a/docs/linux/architecture.md
 +++ b/docs/linux/architecture.md
 @@ -45,6 +45,55 @@ These were taken by the team on 2026-11-04.

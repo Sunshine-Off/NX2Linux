@@ -16,7 +16,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: Count what the mutex and key kernel calls did on both paths, to explain a different lock/unlock ratio with the native path
 Issue: Sunshine-Off/NX2Linux#19
-
 ---
  dm/tools/horizon_hle.py             | 34 ++++++++++++++++++++++++-----
  dm/tools/horizon_run.py             |  1 +
@@ -25,7 +24,7 @@ Issue: Sunshine-Off/NX2Linux#19
  4 files changed, 53 insertions(+), 7 deletions(-)
 
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index a1a44305..65baed82 100644
+index a1a443051..65baed820 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -426,7 +426,24 @@ class Horizon:
@@ -127,7 +126,7 @@ index a1a44305..65baed82 100644
  
      def svc_CreateThread(self, r):   # (entry, arg, stack top, priority, core) -> handle
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index c050e8bd..b43758e1 100644
+index c050e8bd1..b43758e15 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -91,6 +91,7 @@ def main():
@@ -139,7 +138,7 @@ index c050e8bd..b43758e1 100644
          if hasattr(hz, 'nvn'): hz.nvn.pull_stats()
          hz.svc_profile_report()
 diff --git a/dm/tools/horizon_sync.py b/dm/tools/horizon_sync.py
-index d7956993..04ef6951 100644
+index d7956993a..04ef69516 100644
 --- a/dm/tools/horizon_sync.py
 +++ b/dm/tools/horizon_sync.py
 @@ -11,7 +11,7 @@ from pathlib import Path
@@ -172,7 +171,7 @@ index d7956993..04ef6951 100644
          """Add the calls made in C since the last time to hz.stats, where Horizon.svc counts the others (the report prints them)"""
          names = SVC_NAMES
 diff --git a/dm/tools/tests/test_horizon_sync.py b/dm/tools/tests/test_horizon_sync.py
-index 9a9f4863..4e14a190 100644
+index 9a9f48630..4e14a1908 100644
 --- a/dm/tools/tests/test_horizon_sync.py
 +++ b/dm/tools/tests/test_horizon_sync.py
 @@ -159,6 +159,7 @@ class PyImpl:

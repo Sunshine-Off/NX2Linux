@@ -9,7 +9,6 @@ elf_module, horizon_run and what they import (followed through every import stat
 Upstream-Status: fork-only
 Reason: Proves the Linux chain never reaches Xcode, Metal or xcrun
 Issue: Sunshine-Off/NX2Linux#10
-
 ---
  dm/tools/tests/test_linux_path_no_apple.py | 112 +++++++++++++++++++++
  1 file changed, 112 insertions(+)
@@ -17,7 +16,7 @@ Issue: Sunshine-Off/NX2Linux#10
 
 diff --git a/dm/tools/tests/test_linux_path_no_apple.py b/dm/tools/tests/test_linux_path_no_apple.py
 new file mode 100644
-index 0000000..9841b47
+index 000000000..9841b479a
 --- /dev/null
 +++ b/dm/tools/tests/test_linux_path_no_apple.py
 @@ -0,0 +1,112 @@

@@ -23,7 +23,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  6 files changed, 121 insertions(+), 14 deletions(-)
 
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index 353e6e1..5733397 100644
+index 353e6e12d..573339791 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
 @@ -34,7 +34,7 @@ class Img(C.Structure):
@@ -36,7 +36,7 @@ index 353e6e1..5733397 100644
  
  class Target(C.Structure):
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 3be5ceb..40d2538 100644
+index 3be5cebc4..40d25385a 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -54,6 +54,7 @@ class Nvn:
@@ -96,7 +96,7 @@ index 3be5ceb..40d2538 100644
  def _(n, r): t = n.get(r[0]); ret(r, (n.pool_addr(t.get('pool', 0), t.get('off', 0)) if t else 0))
  @nvn('nvnTextureGetZCullStorageSize')
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index f241ef3..358269e 100644
+index f241ef342..358269e31 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -3,7 +3,7 @@ textures are read from the game's memory (block-linear, deswizzled by the GPU li
@@ -225,7 +225,7 @@ index f241ef3..358269e 100644
 +            write_png(os.path.join(directory, f'{backend.nvn.stats["presents"]:05d}_{ptr:x}_f{nfmt:x}.png'), im['w'], im['h'], rgba)
 +        except Exception as e: backend.nvn.hz.log(f'[nvn] dump of {ptr:#x} failed: {type(e).__name__}: {e}')
 diff --git a/dm/tools/nvn_state.py b/dm/tools/nvn_state.py
-index 475a541..8a14641 100644
+index 475a54118..8a1464162 100644
 --- a/dm/tools/nvn_state.py
 +++ b/dm/tools/nvn_state.py
 @@ -87,5 +87,6 @@ OBJECTS = {
@@ -237,7 +237,7 @@ index 475a541..8a14641 100644
 +                                   'SetDepthStencilMode': lambda d, a: d.update(set_dsmode=1, dsmode=a[0] & 3)}),
  }
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index bcf4cc5..49be01d 100644
+index bcf4cc58f..49be01d2b 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -66,6 +66,12 @@ layout(location=0) out vec4 o;
@@ -280,7 +280,7 @@ index bcf4cc5..49be01d 100644
          g = self.gpu
          img = g.image(4, 4, 98)   # R32_UINT
 diff --git a/dm/tools/tests/test_horizon_nvn.py b/dm/tools/tests/test_horizon_nvn.py
-index 4e32403..7dd5b59 100644
+index 4e324031f..7dd5b59ec 100644
 --- a/dm/tools/tests/test_horizon_nvn.py
 +++ b/dm/tools/tests/test_horizon_nvn.py
 @@ -49,6 +49,16 @@ class Recording(unittest.TestCase):

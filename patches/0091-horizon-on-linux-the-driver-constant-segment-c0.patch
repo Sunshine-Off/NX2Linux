@@ -11,14 +11,13 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: driver constant segment c0 (point size, sample position, base instance, group counts)
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/nvn_gpu.py                | 21 ++++++++++++++++++++-
  dm/tools/tests/test_horizon_gpu.py | 11 +++++++++++
  2 files changed, 31 insertions(+), 1 deletion(-)
 
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index a7ef0e0..f1b84fd 100644
+index a7ef0e0d2..f1b84fddc 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -94,6 +94,7 @@ class GpuBackend:
@@ -64,7 +63,7 @@ index a7ef0e0..f1b84fd 100644
                  if sb['binding'] in seen: continue
                  seen.add(sb['binding'])
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index 81d10ab..bcf4cc5 100644
+index 81d10ab3a..bcf4cc58f 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -219,6 +219,17 @@ class Gpu(unittest.TestCase):

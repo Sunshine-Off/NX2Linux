@@ -74,8 +74,14 @@ Xcode, a development certificate (sign in to Xcode with your Apple ID under Sett
 and a device paired with this Mac. Choose the device under **Install on** and the **Signing team**
 next to it before the build. The build script makes only the game's framework
 (`--shell-framework`), and the shared app holds the games. The launcher keeps the list of games in
-`shell.json` in the `NX2Apple-shell` folder (next to the output folder, saved as `shellRoot`),
-generates the app's project with `dm/ios/tools/build_shell.sh --prepare-xcode`, signs it with
+`shell.json` in the shell folder, `~/Library/Application Support/NX2Apple/shell` (saved as
+`shellRoot`, it holds the games' frameworks, the project, derived data and the banner cache). Older
+versions made it as `NX2Apple-shell` inside the output folder. The launcher moves such a folder
+there once at start (a rename on the same volume, shell.json's paths are rewritten), and only when
+it is the folder the launcher made, shell.json can be read and the new place is free. On any doubt
+the old folder stays where it is and keeps being used, and nothing is deleted. Uninstalling the
+launcher leaves this folder alone. The launcher
+generates the app's project with `frontend-ios/Shell/build_shell.sh --prepare-xcode`, signs it with
 `xcodebuild -allowProvisioningUpdates` and installs it over the one already there with
 `xcrun devicectl device install app`, which keeps the app's Documents. The game files are packed
 into `games/<title ID>/romfs.img`, with any DLC in `aoc/` beside it. They are compared with the
@@ -137,8 +143,10 @@ app's launcher (`dm/mac/launcher.c`) sets `DM_ROOT` to, whatever the library fol
 - **iPhone / iPad.** For a game installed from here, **Copy to iPhone** replaces the app's `Documents/games/<title ID>/cheats`
   with this folder over the install's route (`devicectl device copy to`, as the Saves sheet does), without the Mac's
   safe-mode flag. The iOS app points `DM_CHEATS` at that folder (fork patch `ios-game-data-folder`), so copy again after a
-  change. The iPhone runs data cheats only. A cheat that writes into the game's code is turned off there with a line in the log,
-  because iOS does not allow changing the game's code. The sheet carries a note saying so for a game with an iOS build.
+  change. Data cheats run immediately on iPhone and iPad, while ARM64 code cheats are supported without JIT via
+  build-time trampoline baking (`--cheat-dir` / `dm/tools/cheat_bake.py` and `cheat_state_page`, ~10 s fast bake) after
+  pure-Python `unsafe_code` safety screening. The sheet also supports online cheat fetching (with diff, merge, and replace
+  previews) and reads baked trampoline metadata from both shared-shell frameworks and standalone `.ipa` archives.
 - **Mac.** Code cheats run in the Mac app. The host refuses a code write into a word the rewriter changed, listed in the
   app's `dm/main.changed.tsv`. Modules from an older rewriter have no such file. Then every code write is refused until the modules are rewritten.
 
@@ -163,7 +171,7 @@ library manifest is stored at
 ## Launch options
 
 The button beside **Play** opens the game's launch options: the settings the iPhone
-launcher shows before a game starts ([docs/settings.md](https://github.com/seedds/nxnative/blob/bbc3b73784751d2a706932dc69fd67627e3445d4/docs/settings.md)), read
+launcher shows before a game starts ([docs/settings.md](https://github.com/seedds/nxnative/blob/4a226034aec17df6577aa6a1b7dd2e41eddb97aa/docs/settings.md)), read
 from the list the engine packs into the Mac app (`Contents/Resources/dm/launcher.json`,
 written by `dm/games/settings.py` from `dm/games/settings.tsv`, and the engine change that
 packs it is [seedds/nxnative#352](https://github.com/seedds/nxnative/pull/352), so a
@@ -174,16 +182,45 @@ shows none. Starting the app from Finder uses its defaults.
 
 ## Controls
 
-**Settings → Controls → Customize…** sets the keys and controller buttons for every game.
+**Settings → Controls → Customize…** sets the global keyboard and controller layout.
 For a key, click its field and press the new key (Esc keeps the old one, × leaves the
 function on no key). One key holds one function, so the function that had the key before
 is left on none, as in the host. For a controller button, choose the button it sends
 (A and B swapped, for example). The right stick has no keys by default and can get some
-here. **Play** passes only the changes, as `DM_KEYMAP` and `DM_PAD_MAP`, which the host
-reads through `dm/host/input_map.h` — upstream's
-[seedds/nxnative#386](https://github.com/seedds/nxnative/pull/386), carried in this fork
-while it is open, and listed in `docs/env_switches.tsv`. A host built before the carrier
-has no `input_map.h` and ignores both, so its games play with the default keys.
+here.
+
+For rebuilt games that support saved controller mappings, **Manage → Launch options →
+Controller mapping…** opens a layout for that game. It shares standard button mappings
+with the game's controller menu, including **Shake**. The first launch or opening of
+this editor copies a changed global keyboard/controller layout only where the game has
+no saved mapping. This happens once, including when the global layout is unchanged,
+so resetting in the game's menu stays reset. **Copy global layout** explicitly replaces
+only the standard keyboard and controller maps. Steam extra inputs remain unchanged.
+The per-game editor refreshes after switching back from the game's menu.
+
+The **Steam Controller (2026)** section configures L4/R4/L5/R5, both pad clicks,
+Guide and Quick Access, the two trackpad modes and motion controls. Extra buttons are
+unbound by default, the left pad is a D-pad, the right pad is a touchscreen, and motion
+is enabled. **Reset Steam controls** resets only this section. Standard maps apply to
+all controllers for the game, while these extra settings apply to the Steam model.
+
+Existing game apps must be rebuilt with the updated engine to receive direct Steam
+Controller input and the per-game editor. The launcher checks the built app's explicit
+`DMControllerMappings=1` capability marker. Older builds continue receiving the global
+layout as `DM_KEYMAP` and `DM_PAD_MAP` at Play. New builds read those maps from the
+game's preferences, allowing the in-game panel to change them. Explicit launch overrides
+and `env.txt` retain their precedence. `DM_SAVED_CHOICES=0` prevents migration and
+preserves the legacy launch environment. No controller preferences are written while
+saved choices are disabled.
+
+Direct raw Steam input belongs to built games. Library and console navigation in
+NX2Apple continue to depend on Apple's GameController support.
+
+macOS may require **System Settings → Privacy & Security → Input Monitoring**
+permission for the game app's direct Steam input. Bluetooth pairing alone does not
+grant it. If direct input, motion or rumble is unavailable, enable the game app
+you launch there, quit and reopen it, then reconnect the controller. Replacing or
+rebuilding an ad-hoc signed app can require renewing that permission.
 
 The controller has four layouts, each only a `DM_PAD_MAP` value. **Standard layout**
 (the default) passes nothing: the host reads the face buttons by position, in the
@@ -210,25 +247,172 @@ title ID in the community title database
 from the repository, and last the built app's icon. The title list (about 90 MB) is
 downloaded only while a game in the collection has no key art yet, reduced to title
 ID → image and kept with the images in
-`~/Library/Application Support/NS Port Builder/artwork/`. Custom images stay at
-their chosen path.
+`~/Library/Application Support/NS Port Builder/artwork/`. A custom image is
+downscaled (3840 px wide at most) and copied to `artwork/custom/<game>/` beside them, so
+moving or deleting the original changes nothing. The same list names each title's
+screenshots (6 at most): they are indexed for the games asked about and
+downloaded one by one into `artwork/<title ID>/`, only when asked for. Images chosen with an earlier version are
+copied the same way at the next launch.
+
+The list can hold several shop products under one title ID: the game, its Nintendo
+Switch 2 Edition, or a bundle with a membership or an expansion pass. The launcher
+takes the game's own product. A product whose name marks an edition, a bundle, a pass
+or a demo loses, and of two equal ones the first in the shop wins. `sources.json` in
+the same folder records where each image came from. An image saved by an older
+launcher is checked once against this rule and replaced when it belongs to another
+product. A banner with a promotion painted in (for example "Demo Available") cannot be
+told from the list. Change artwork covers it. A game the list does not know, as most
+Switch 2 games today, falls back to the screenshot, the app icon or the placeholder.
 
 ## Type
 
 The interface is set in Manrope (SIL Open Font License, with its license in `fonts/`):
 headings, text and a game's status line, whose capitals are the same face, tracked.
 Paths and the build log use the system's monospaced face. `python3 fonts/embed_fonts.py`
-writes the font into the binary as `Sources/NSPortBuilder/EmbeddedFonts.swift`, so the app needs no font
+writes the font into the binary as `Sources/NXLauncher/EmbeddedFonts.swift`, so the app needs no font
 installed and no resource bundle beside the executable.
 
 The app icon is `AppIcon.icon`, the Liquid Glass icon made in Icon Composer (the iOS app uses the same file).
-`build-mac-app.yml` compiles it with the `actool` of Xcode 27.1 (the one in Xcode 26.6 throws an exception on this icon) into `Assets.car` (macOS 26 and later) and `AppIcon.icns` (macOS 13 to 25),
+`build-mac-app.yml` compiles it with the `actool` of Xcode 27.2 (the one in Xcode 26.6 throws an exception on this icon) into `Assets.car` (macOS 26 and later) and `AppIcon.icns` (macOS 13 to 25),
 and `Info.plist` names both. To compile it by hand:
 
 ```sh
 xcrun actool AppIcon.icon --compile out --platform macosx --minimum-deployment-target 13.0 \
   --app-icon AppIcon --output-partial-info-plist out/partial.plist
 ```
+
+## Design tokens and components
+
+The launcher's look has one source: `frontend/design-tokens/tokens.json`, in the W3C Design Tokens format.
+It holds the colours (the launcher is dark only), the type scale (large title, title, headline, body 13,
+callout 12, footnote 11, nothing smaller), the spacing scale (4, 8, 12, 16, 24, 32), the radii, the control
+sizes and the animation durations. `python3 tools/design_tokens.py` writes
+`Sources/NXLauncher/Generated/DesignTokens.swift` from it (the enums `DS.Color`, `DS.Font`, `DS.Space`,
+`DS.Radius`, `DS.Control` and `DS.Motion`). Commit both. `tools/tests/test_design_tokens.py` fails when the Swift
+file is stale. Do not edit the generated file by hand.
+
+Screens compose the components in `Sources/NXLauncher/DesignComponents.swift` instead of styling text themselves:
+
+| For | Use |
+|---|---|
+| A page title and its subtitle | `DSPageHeading` |
+| A titled group of rows with a footnote | `DSSection` |
+| A row: status slot, title, one secondary line, trailing control | `DSRow` (`DSRowDivider` between rows) |
+| A plain card | `DSCard` |
+| The one primary action of a screen | `DSPrimaryButtonStyle` |
+| Every other button, a round symbol button | `DSSecondaryButtonStyle`, `DSIconButtonStyle` |
+| A state that needs attention on a cover | `DSChip` |
+| Anything the player is told outside a sheet | `DSNotice` (`LauncherNotice`), in the slot under the top bar |
+| The bar under a wizard | `DSWizardFooter` with `DSContinueLabel` |
+| A row's button ("Choose…", "Change…", a notice's action) | `DSRowButtonStyle` |
+| A destructive action on its own (Uninstall) | `DSDestructiveButtonStyle` |
+| A row's second and further actions | `DSOverflowMenu` ("…") |
+| A link-like action in a line of text | `DSTextButtonStyle` |
+| A row's warning, error or note | `DSRow(…, message: .warning(text))` (`DSRowMessage`, tone `DSTone`) |
+| A spinner, also inside a button | `DSSpinner` |
+| A card of artwork (library row and grid) | `DSCardButtonStyle` with `dsCardArt` |
+| A capsule or round outline | `DSPill` |
+| A quiet property beside a title (Newer, This build) | `DSTag` |
+| Controls side by side that wrap | `DSFlowRow` |
+| The engine on a build page | `EngineFootnote` ("Built with nxnative · Change") |
+| A question or a short task in a sheet | `DSSheet` (`LauncherConfirmSheet` for a confirmation) |
+| A sheet whose list scrolls | `DSScrollingSheet` |
+| Cancel and the sheet's action | `DSSheetConfirmButtons`, `DSSheetPrimaryButton` for Done or Save |
+| An action that removes something | `DSDestructiveButtonStyle` |
+| A path in a sheet | `DSPathText` (a row's `detail` does the same) |
+
+Every sheet has one layout: the title in `DS.Font.title` and its message under it (no icon above the title, in a
+confirmation neither: the title and the message name what it is about), the content, then the button row with Cancel left
+of the primary, both on the trailing side. The insets are 32 pt at the sides and 24 pt at the top and the bottom, a
+confirmation is `DS.Control.sheetWidth` wide and as high as its content, and no hairline sits above the button row. A sheet
+is never higher than the screen allows (`dsSheetMaxHeight`): higher content scrolls between the fixed header and button
+row, in `DSSheet` and `DSScrollingSheet` alike. Escape is Cancel. Return presses the primary action only when it is safe: a destructive action never takes
+Return, in its sheet Return is Cancel (`DSSheetKeys`, Apple HIG "Alerts"). The destructive fill is `status.errorFill`,
+deeper than `status.error`, so its white label reads at 4.5:1.
+
+Liquid Glass belongs to the navigation layer that floats above the content (Apple's HIG for macOS 26): the top bar, the
+controls over the library hero, the carousel arrows and the wizard footer. Those views call `launcherGlassLayer()`, and only
+there do the button styles draw glass. In lists, cards, rows, sheets and notices the same styles are flat: the raised surface
+with a hairline, the accent fill for a primary action, and the raised surface with tertiary text when disabled.
+`DesignRulesTests` refuses glass anywhere else.
+
+A dropdown that shows its current value is a pop-up with the up and down chevron (`LauncherDropdown`, kind `.popUp`): the
+language, the game display, the engine and its channel, the build source, the sort, the player. A pull-down that runs actions
+has the down chevron (`.pullDown`), and a row's further actions sit in the "…" of `DSOverflowMenu` (Apple HIG).
+
+Everything inside a button takes the button's foreground (`DSButtonForeground`, set once by each style): `accentOn` on the
+primary, `text.primary` on the others, white on the destructive fill (`DSDestructiveButtonStyle`, `status.errorFill`), and
+`text.tertiary` when disabled. A spinner in a button is `DSSpinner`, which draws in that colour (AppKit's small spinner ignores
+the tint).
+
+Cards answer through their artwork only (`DSCardButtonStyle` with `dsCardArt`, tokens `interaction.*`): under the pointer a
+white veil of 6 %, pressed 12 %, the selected card (the hero's game) a 2 pt accent ring, the card the controller or the
+keyboard is on the focus ring and a scale of 1.03. No plate, no shadow, nothing moves. A chip on artwork sits 8 pt in from the
+top and leading edge, above the clip. Rows answer the pointer with the raised surface (`dsRowHover`), never a scale. The
+console mode's cards keep their own focus look. The gallery's Design system › Card and row states shows each state.
+
+A row (`DSRow`) keeps one rule set. The leading slot's content (a status dot, a thumbnail, an icon) is centred in the slot and
+vertically on the row's text block (title and subtitle), the same centre as the trailing control, so dot and control sit on one
+line. A row with a message centres both on the title and subtitle, not on the message. A group (`DSSection`) reserves the
+leading slot only when one of its rows uses it: a list without dots or icons starts its titles at the card's 16 pt inset. Every control in the trailing column is exactly `DS.Control.columnWidth` wide, the
+primary too, and a toggle sits at the column's trailing edge. A row with a second action keeps one in the column and the
+others in a "…" just before the column, so the column keeps its edges. A row's own warning, error or note is its `message` (`.warning(text)`): the tone's symbol at the
+title's leading edge, 4 pt to the text, both in callout, the text wrapping under itself. Dot and control stay centred on the
+title and subtitle, and the row grows downwards. A row's help is an info button beside its title, not one beside the section header.
+
+One primary per screen. In a wizard step the footer's Continue is the primary as soon as it is enabled. An action in the
+content may be primary only while Continue is disabled and that action is the way forward (Choose folder before anything is
+chosen). After that it is a row button ("Change…").
+
+"Built with nxnative · Change" is callout in `text.secondary`, Change a `DSTextButtonStyle` (semibold, `text.primary`,
+underlined under the pointer) with the controller's ring, its leading edge on the section headers'.
+
+Symbols take `symbol.default`, or `symbol.accent` when selected. Status dots and notice symbols take the status colours. A
+notice has one symbol per tone (info, warning, error, success), never its own. A notice's detail wraps and is never cut, keep
+it to one or two sentences. The notice grows in height, its symbol and action stay centred on the title and detail, as in a
+row. `DesignRulesTests` also checks the contrast
+of the text, symbol and status colours on every surface from `tokens.json`, refuses raw SwiftUI colours outside a short list,
+and refuses dashes and semicolons in the language files.
+
+New UI uses these and the `DS` tokens. `DesignTokenGuardTests` refuses a raw Manrope size, `Color(red:)`,
+`Color(white:)`, `NSColor(srgbRed:)` or a white opacity in `Sources/NX2Apple` outside the files it still lists,
+and those may only shrink. `LauncherPalette` is kept as aliases to `DS` while the screens move.
+
+The JSON has no Swift in it, so the Qt and iOS front ends can get their own writer from the same file later.
+
+### State gallery
+
+`NX2Apple --gallery` (or `NX_GALLERY=1`, for example `open -n NX2Apple.app --args --gallery`) opens a developer window
+with every view and state of the launcher instead of the launcher: the scenes of `GalleryScene` by group on the left,
+the chosen one live on the right, with a language, a window size and a PNG export of one scene or all of them. Each
+scene runs on fixture stores (`GalleryFixtures`): a private defaults suite, a library in a temporary folder,
+generated artwork, a process runner that starts nothing and no release source. The launcher's window, its session,
+the engine sync and the update check are never made, and the app's own defaults are put back when the gallery quits.
+`LauncherDesignCaptureTests` renders the same catalogue, so captures and gallery match. A new view or state gets a
+case in `GalleryScene` and its fixture in `GalleryFixtures`. A sheet or dialog gets a case in `GallerySheet`
+(`GallerySheets.swift`) for each of its steps and states. It is drawn without a title bar at the size it takes, and
+`NX_CAPTURE_GROUP=Sheets` captures that group alone. The gallery's own texts are English only.
+
+The gallery shows everything: every View type of NX2Apple and NXLauncher, every sheet, popover and alert, every
+notice and every case of the state enums the views switch on (`GalleryCoverage.stateEnums`) has a scene, or one of
+a few reasons in `GalleryCoverage` (a view no screen uses, a popover AppKit draws in its own window). The desktop's
+further states are `GalleryDesktopScene`, console mode's are `GalleryConsoleScene`. `GalleryCoverageTests` reads the
+sources and fails for a new view, sheet, notice or state case without either, and checks `DesignGallery/COVERAGE.md`,
+the list of what shows where: `NX_WRITE_COVERAGE=1 swift test --package-path frontend --filter GalleryCoverageTests`
+writes it again. A state reached only through private state gets a small entry for the gallery (a `ForGallery` setter
+or an init parameter with a player's default), never a change of behaviour. The sidebar lists the groups with their
+counts.
+
+Scenes with motion (the Motion group: a game starting, a build finishing, the build icon's progress colour, a notice,
+the console's card focus and home row, a sheet opening, a toast) start in their before state and play their change.
+Play in the toolbar builds the scene again and plays it once more, Slow motion plays it at a quarter of the speed. The
+speed is the environment's `dsMotionSpeed` (1 in the app), which `dsAnimation` and `DS.Motion.animation(_:speed:)` read.
+
+The gallery shows your own games' covers (Covers: Real in the toolbar, Generated for the fictional art). At launch it
+reads the launcher's library file and copies the artwork that is already on disk into its temporary folder
+(`GalleryRealCovers`). It never writes to the real artwork, library or defaults and downloads nothing. Games without
+art, and scenes that need more games than you have, get the generated ones. The captures keep the generated art, so
+CI and PR images never show a player's library. `NX_CAPTURE_REAL_COVERS=1` uses this Mac's covers there too.
 
 ## App updates
 
@@ -250,6 +434,25 @@ bundle), a bundle under `.build/` or `DerivedData/`, a bundle beside
 `Package.swift` (the `NX2Apple.app` made here), or one whose Info.plist version
 is not this binary's release number. `AppUpdate.swift` holds these rules.
 
+## nxkit (Beta)
+
+Settings, Tools, Builder upstream, **nxkit (Beta)** (LNPANDY/NX2Apple#1460): [nxkit](https://github.com/v0lumehi/nxkit) builds the Mac app with
+`nxb build` and its own runtime `nxkit-host`, without the NSP script, Python or .NET. Mac only, macOS 26 or newer, Apple silicon only: on other
+Macs the engine row says why and the pop-up does not offer it. The row shows the version in use and the update's state, and its "…" has Check for
+updates and Use previous version. A game nxkit built says so on its library badge ("nxkit (Beta)"), in the build log's first line and in
+Diagnostics. After each nxkit build and after the first start of its app the launcher asks "Did it work?" once (`NxkitFeedbackRow`). An answer
+opens a prefilled issue in v0lumehi/nxkit in the browser, nothing is sent by itself. BUILDING.md, "nxkit (Beta)", has the command line and the update's rules.
+
+Where the pair comes from (`NxkitBuilder` and `NxkitUpdate` in `NXCore`):
+
+1. A newer verified version the launcher installed under `~/Library/Application Support/NX2Apple/nxkit/<version>/`, signed releases only.
+2. Otherwise the app's own pair, `Contents/Resources/nxbuild/` (nxb, nxkit-host, MANIFEST.json, LICENSE, THIRD_PARTY.md). `frontend/nxbuild.pin`
+   names the release (version, SHA-256 of the zip, URL pattern). `build-mac-app.yml` and `tools/try-local` run `frontend/tools/nxbuild.py fetch`:
+   it downloads the zip and the release's SHA256SUMS, checks the zip against both before anything is unpacked, checks nxb and nxkit-host against
+   MANIFEST.json and SHA256SUMS, and signs both ad hoc. `tools/check_bundle.sh` checks the pair. `frontend/tools/nxbuild.py bump <version>` pins a new release.
+
+There is no fallback to the NSP script: a failure shows nxb's exit code and its last lines in the failure card. The Qt front end has no nxkit.
+
 ## Run
 
 ```bash
@@ -257,8 +460,8 @@ cd frontend
 swift run
 ```
 
-or double-click `nxnative.app` in this folder (ad-hoc signed, and rebuild it with `swift build -c release`
-and copy the binary into `Contents/MacOS/`). The app's settings and library stay under the folder name it
+or double-click `nxnative.app` in this folder (ad-hoc signed, and rebuild it with `tools/build_launcher.sh`, which runs `swift build -c release`
+with the SDK on the link, and copy `.build/release/NX2Apple` into `Contents/MacOS/`). The app's settings and library stay under the folder name it
 had before the rename, `~/Library/Application Support/NS Port Builder/`.
 
 To try the app CI built for a pull request, for `main` or for a release candidate, without building it: `tools/try-pr 271`,
@@ -273,10 +476,11 @@ A GUI app does not inherit the shell's PATH. On a machine where a terminal sees
 `.NET` and the Python packages just fine, a naive `which dotnet` and
 `/usr/bin/python3` check reports both missing. So the app looks where the tools
 actually are (`~/.dotnet`, `/usr/local/share/dotnet`, the Python framework
-installs), verifies `.NET` with `--list-sdks` (the extractor targets `net10.0`),
-and picks the first interpreter that can really import
+installs) and picks the first interpreter that can really import
 `lz4 capstone fontTools zbic backports.zstd`. That same interpreter then runs the
-build.
+build. Only S2Arm builds with .NET, so only its check runs `dotnet --list-sdks`, against the
+SDK version in the S2Arm tree's `compat/tree/global.json` (10 when there is none). nxnative's
+extractor and shader translator are native executables and need no .NET (#1404).
 
 The interpreters uv installs (`uv python install`) count as well: they live in
 `~/.local/share/uv/python` (or `UV_PYTHON_INSTALL_DIR`) with shims in
@@ -300,21 +504,73 @@ nothing changes: Homebrew's tools, a system Python or the launcher's venv. To tr
 
 ## Language
 
-The interface follows the system language at every launch: any Chinese variant
-(Simplified, Traditional, Hong Kong, Taiwan) gets Chinese, Swedish gets Swedish, German gets
-German, French gets French, and every other language gets English. Settings > Language overrides
-that. Strings live in `Sources/NSPortBuilder/Localization.swift`: the table holds Chinese and
-English, and Swedish (`sv`), German (`de`) and French (`fr`) are overlays below it. A string added
-to the table needs its German and French entries, and `GermanLocalizationTests` and
-`FrenchLocalizationTests` fail until it has them (they also check that the format placeholders
-match the English text). Regenerate the Qt table after editing it with
-`python3 frontend-qt/gen_localization.py` from the repository root.
+The interface follows the system language at every launch: a device language that has a file in
+`l10n/` gets that language and every other language gets English. Settings > Language overrides
+that. The texts and the language list are not in Swift. Every language is one JSON file in `l10n/`
+(`en.json`, `zh.json`, `sv.json`, `de.json`, `fr.json`, `it.json`, `es.json`, `ja.json`, `ko.json`,
+`pt-br.json`): a flat object with the keys sorted, UTF-8 text without escapes, and a `_language`
+entry. It holds the language's own name (`name`, which the picker
+shows), the lowercased locale prefixes that select it (`locales`) and optionally its place in the picker
+(`order`, languages without one come last by code).
+`Sources/NXCore/Localization.swift` keeps only `Lang` (a language is its code, and `Lang.all` is the list
+of files) and the lookup, and `LocalizationFiles.swift` reads the files once, at the first lookup. A new
+language is one new file under `l10n/`: the picker, the device detection and the lookup find it with no
+change in Swift, and the iOS shell offers it too (below). A new string is a line in
+`l10n/en.json` and one in `l10n/zh.json`: English and Chinese have every key. Other languages
+may miss a key and then show the English text, and `GermanLocalizationTests` and
+`FrenchLocalizationTests` check the entries they have (placeholders match the English text). The Windows
+launcher reads the same files, so one edit serves both.
+
+`LocalizationKeyTests` (Mac) and `test_localization_keys.py` (Qt) keep the code and `en.json` in step: a key a lookup
+names must exist, a key en.json has must be used by one of the two front ends, and a key built from a prefix and a variable
+(`"fail." + kind + ".what"`) needs a line in `frontend/Tests/l10n-key-rules.json` (`dynamicKeys`). A key that is only
+kept on purpose goes into `unusedAllowed` there, with the reason. Remove an unused key from every language file.
+
+The iOS shell's texts are in the same files, under `ios.ui.` (ShellUI) and `ios.host.` (ShellHost). The Mac and the
+Windows launcher never show them. Xcode needs a string catalog per target, so
+`python3 tools/l10n_shell_catalogs.py` writes `frontend-ios/Sources/ShellUI/Resources/Localizable.xcstrings` and
+`frontend-ios/Sources/ShellHost/Resources/Localizable.xcstrings` from the files (the catalogs are not edited by hand).
+The Swift code asks for a shell text by its English words (`ShellStrings.text("Done")`), so the catalog's key is the English
+text of the JSON key, and each language file that has the JSON key adds a localization (`zh.json` becomes `zh-Hans`, every other
+code stays as it is). A new shell text is a line in every language file under the prefix, the same words in the Swift call
+and `python3 tools/l10n_shell_catalogs.py`. A new language file shows up in both catalogs with no change in the tool. Unlike the
+launchers' texts, every shell text has every language: `python3 tools/l10n_shell_catalogs.py --check` fails when a language file
+lacks one, and so do `ShellStringsTests` (checks the 7 core shell languages `en`, `zh-Hans`, `de`, `sv`, `fr`, `it`, `ja`) and `ShellTextSourcesTests` (each `ShellStrings.text` and
+`hostText` literal of the sources is a catalog key) in frontend-ios. A text a language writes as English does (OK, Minus, Version)
+is listed in `ShellStringsTests.cognates` and in the German and French launcher tests. `tools/tests/test_l10n_shell_catalogs.py` fails when a
+committed catalog differs from what the files give, and when the app's `CFBundleLocalizations` (the Demo app, `tools/try-local`
+and the shell app of the engine, patch 0056) do not list every file, because iOS offers a language to the shell only when the
+app declares it. The key checks treat the `ios.*` keys as used (`catalogKeys` in `frontend/Tests/l10n-key-rules.json`).
+
+A game's settings rows (section, label, note, option labels) are not shell texts. They come from the game's `launcher.json`,
+which is English and owned by seedds/nxnative, so its format stays. The shell looks each text up in the ShellUI catalog by its
+English words, and a text with no entry shows English. The catalog gets these texts from the lines the Mac launcher already
+translates (`launch.section.*`, `launch.set.*`, `launch.opt.*`), so there is one translation of each. `ios.setting.*` has the
+few texts upstream's `settings.tsv` words differently from the Mac's table (a semicolon in a note, for example): the English
+is upstream's, the translation is the same as the Mac's. When a pin bump adds or changes a text in `dm/games/settings.tsv` or the
+game language names in `dm/tools/nacp.py`, `tools/tests/test_launcher_texts.py` fails and names the text that has no Chinese
+entry. Add the line to `en.json` and `zh.json` (and to the other languages that have the `launch.*` lines), run
+`python3 tools/l10n_shell_catalogs.py` and `python3 tools/tests/test_launcher_texts.py --write`.
+
+The app finds the files in `Contents/Resources/l10n` (`build-mac-app.yml` and `tools/try-local` copy the
+folder there, the same way as the engine and the bundled tools, not as SwiftPM resources). `swift run` finds
+`frontend/l10n` by walking up from the executable, and `swift test` takes it from the source path.
+`NX_L10N_DIR` names another folder for a try-out. A missing or broken file does not stop the app: the
+lookup shows the English text, then the key, and one line goes to standard error.
 
 ## Verification
 
 ```bash
 swift test --package-path frontend
 ```
+
+To skip the multi-minute UI width and interaction-budget suites on routine local pushes, `pre-push` runs:
+
+```bash
+swift test --package-path frontend --skip 'LauncherControlWidthTests|LauncherPerformanceTests'
+```
+
+Run `swift test --package-path frontend --filter LauncherControlWidthTests` whenever a change touches UI layout, control sizing or localized button widths, and CI still runs the full `swift test` suite on every pull request.
 
 The Swift tests cover bundle validation, persistent metadata, folder discovery,
 source-file preservation, and automatic registration through a synthetic build
@@ -333,7 +589,7 @@ swift test --package-path frontend --filter LauncherPerformanceTests
 ```
 
 The test builds a synthetic library in a temporary folder. It has 30 owned games
-with banners, and every third game is built. The checkout has 150 game profiles.
+with banners, and every third game is built. The checkout has 261 game profiles.
 One game has two frame time recordings of about 3 MB together. No real game
 files or keys are used. The launcher is hosted in a window and driven with the
 gamepad. The test measures six interactions: a redraw of the library, the three

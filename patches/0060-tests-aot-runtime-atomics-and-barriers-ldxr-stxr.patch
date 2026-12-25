@@ -23,7 +23,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_aot_atomics.py
 
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 38d5923..d2b0ace 100644
+index 38d5923e2..d2b0ace49 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -5,6 +5,7 @@
@@ -91,7 +91,7 @@ index 38d5923..d2b0ace 100644
  
 diff --git a/dm/tools/tests/test_aot_atomics.py b/dm/tools/tests/test_aot_atomics.py
 new file mode 100644
-index 0000000..d90db2c
+index 000000000..d90db2c58
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_atomics.py
 @@ -0,0 +1,147 @@

@@ -31,7 +31,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_aot_simd.py
 
 diff --git a/dm/tools/aot_jit.cpp b/dm/tools/aot_jit.cpp
-index d0fcca2..7e1751f 100644
+index d0fcca2d9..7e1751faf 100644
 --- a/dm/tools/aot_jit.cpp
 +++ b/dm/tools/aot_jit.cpp
 @@ -220,7 +220,7 @@ void load(Cpu &c, const State *st) {   // State -> Jit
@@ -53,7 +53,7 @@ index d0fcca2..7e1751f 100644
  }
  
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index 1388a48..6794440 100644
+index 1388a487c..67944402d 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -287,7 +287,7 @@ class Aot:
@@ -90,7 +90,7 @@ index 1388a48..6794440 100644
          return out
  
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 898d333..6d90e85 100644
+index 898d33395..6d90e85ae 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -4,6 +4,7 @@
@@ -146,7 +146,7 @@ index 898d333..6d90e85 100644
      if (rc) snprintf(err, errn, "%s", g_err); else if (errn) err[0] = 0;
      return rc;
 diff --git a/dm/tools/aot_runtime.h b/dm/tools/aot_runtime.h
-index 0784979..f806fb9 100644
+index 07849798a..f806fb975 100644
 --- a/dm/tools/aot_runtime.h
 +++ b/dm/tools/aot_runtime.h
 @@ -4,6 +4,13 @@
@@ -164,7 +164,7 @@ index 0784979..f806fb9 100644
  enum { AOT_S_CALLS, AOT_S_JUMPS, AOT_S_FALLBACK, AOT_S_READS, AOT_S_WRITES, AOT_S_REGIONS,
         AOT_S_JIT_ENTRIES, AOT_S_JIT_TO_AOT, AOT_S_JIT_INVALIDATIONS, AOT_S_JIT_PAGES, AOT_S_UNLIFTED, AOT_S_SVC, AOT_S_IMPORTS, AOT_S_N };
 diff --git a/dm/tools/module_validate.py b/dm/tools/module_validate.py
-index 264e21d..5963b8f 100644
+index 264e21d47..5963b8fb0 100644
 --- a/dm/tools/module_validate.py
 +++ b/dm/tools/module_validate.py
 @@ -2,9 +2,11 @@
@@ -315,7 +315,7 @@ index 264e21d..5963b8f 100644
      else: worker(a)
  
 diff --git a/dm/tools/tests/test_aot_cache.py b/dm/tools/tests/test_aot_cache.py
-index 261bec2..c1c4e61 100644
+index 261bec2b2..c1c4e61a3 100644
 --- a/dm/tools/tests/test_aot_cache.py
 +++ b/dm/tools/tests/test_aot_cache.py
 @@ -13,8 +13,9 @@ import aot_lift
@@ -351,7 +351,7 @@ index 261bec2..c1c4e61 100644
  
      def test_the_toolchain_is_part_of_the_key(self):
 diff --git a/dm/tools/tests/test_aot_realistic.py b/dm/tools/tests/test_aot_realistic.py
-index ed09c12..af0e054 100644
+index ed09c12c6..af0e0549c 100644
 --- a/dm/tools/tests/test_aot_realistic.py
 +++ b/dm/tools/tests/test_aot_realistic.py
 @@ -18,9 +18,9 @@ GCC = shutil.which('aarch64-linux-gnu-gcc')
@@ -379,7 +379,7 @@ index ed09c12..af0e054 100644
          tables = [jt for n in NAMES for jt in jump_tables.find_jump_tables(self.image, *self.fn[n])]
 diff --git a/dm/tools/tests/test_aot_simd.py b/dm/tools/tests/test_aot_simd.py
 new file mode 100644
-index 0000000..02a9b1f
+index 000000000..02a9b1f57
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_simd.py
 @@ -0,0 +1,207 @@
@@ -591,7 +591,7 @@ index 0000000..02a9b1f
 +
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_aot_stub.py b/dm/tools/tests/test_aot_stub.py
-index 20d6830..e24826f 100644
+index 20d683026..e24826fa5 100644
 --- a/dm/tools/tests/test_aot_stub.py
 +++ b/dm/tools/tests/test_aot_stub.py
 @@ -1,7 +1,7 @@

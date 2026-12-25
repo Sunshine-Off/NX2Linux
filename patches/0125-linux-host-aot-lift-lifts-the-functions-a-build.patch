@@ -18,7 +18,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: Batch lifting: one remill-lift process for many functions, needs Remill patch 0011
 Issue: Sunshine-Off/NX2Linux#18
-
 ---
  dm/tools/aot_lift.py                  |  97 ++++++++++++------
  dm/tools/tests/test_aot_lift_batch.py | 135 ++++++++++++++++++++++++++
@@ -27,7 +26,7 @@ Issue: Sunshine-Off/NX2Linux#18
  create mode 100644 dm/tools/tests/test_aot_lift_batch.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index c1a19882..de558434 100644
+index 0798731f3..74da7f94a 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -91,16 +91,47 @@ def _run_lift(code, address, ll, entry=None):
@@ -81,7 +80,7 @@ index c1a19882..de558434 100644
      scratch = ll + '.insn.ll'
      traps = 0
      for i, (w,) in enumerate(struct.iter_unpack('<I', code)):
-@@ -206,32 +237,44 @@ class Aot:
+@@ -218,32 +249,44 @@ class Aot:
                  self._attach(cached_so, jit, jit_entries, jit_ticks, jit_depth)
                  return
          jobs = jobs or (min(16, os.cpu_count() or 1) if len(functions) > 8 else 1)   # remill-lift and clang each handle one function at a time: many functions go through a pool
@@ -148,7 +147,7 @@ index c1a19882..de558434 100644
              objs = {}
              for addr, path, why, hit in done:
                  self.cache_hits += hit; self.cache_misses += not hit
-@@ -241,8 +284,8 @@ class Aot:
+@@ -253,8 +296,8 @@ class Aot:
                      self.unlifted[addr] = why
          else:
              if jobs > 1:
@@ -161,7 +160,7 @@ index c1a19882..de558434 100644
                  if not stub_unliftable: raise e
 diff --git a/dm/tools/tests/test_aot_lift_batch.py b/dm/tools/tests/test_aot_lift_batch.py
 new file mode 100644
-index 00000000..98e94cab
+index 000000000..98e94cabc
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_lift_batch.py
 @@ -0,0 +1,135 @@
@@ -301,7 +300,7 @@ index 00000000..98e94cab
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/dm/tools/tests/test_aot_stub.py b/dm/tools/tests/test_aot_stub.py
-index e24826fa..7631d5ca 100644
+index 8f6b7b106..17de6ca32 100644
 --- a/dm/tools/tests/test_aot_stub.py
 +++ b/dm/tools/tests/test_aot_stub.py
 @@ -42,8 +42,8 @@ import contextlib

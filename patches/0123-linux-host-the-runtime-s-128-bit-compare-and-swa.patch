@@ -20,7 +20,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: The runtime side of Remill patch 0010 (128-bit compare-and-swap) and the tests that compare the new instructions with Unicorn
 Issue: Sunshine-Off/NX2Linux#16
-
 ---
  dm/tools/aot_runtime.cpp             |  12 +++
  dm/tools/tests/lift_coverage.py      | 118 +++++++++++++++++++++++++++
@@ -36,7 +35,7 @@ Issue: Sunshine-Off/NX2Linux#16
  create mode 100644 dm/tools/tests/test_lift_coverage.py
 
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 4a70773a..afe8a3aa 100644
+index 4a70773a6..afe8a3aad 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -224,6 +224,18 @@ ACCESS(f32, float) ACCESS(f64, double)   // scalar floating-point loads and stor
@@ -60,7 +59,7 @@ index 4a70773a..afe8a3aa 100644
  
 diff --git a/dm/tools/tests/lift_coverage.py b/dm/tools/tests/lift_coverage.py
 new file mode 100644
-index 00000000..721279e1
+index 000000000..721279e1b
 --- /dev/null
 +++ b/dm/tools/tests/lift_coverage.py
 @@ -0,0 +1,118 @@
@@ -183,7 +182,7 @@ index 00000000..721279e1
 +
 +if __name__ == '__main__': sys.exit(main())
 diff --git a/dm/tools/tests/module_fixture.py b/dm/tools/tests/module_fixture.py
-index 79f40502..7d1b8689 100644
+index 79f405022..7d1b86890 100644
 --- a/dm/tools/tests/module_fixture.py
 +++ b/dm/tools/tests/module_fixture.py
 @@ -147,8 +147,8 @@ def module_b():
@@ -198,7 +197,7 @@ index 79f40502..7d1b8689 100644
  
  
 diff --git a/dm/tools/tests/test_aot_atomics.py b/dm/tools/tests/test_aot_atomics.py
-index d90db2c5..3133550e 100644
+index d90db2c58..3133550e9 100644
 --- a/dm/tools/tests/test_aot_atomics.py
 +++ b/dm/tools/tests/test_aot_atomics.py
 @@ -4,7 +4,7 @@
@@ -262,7 +261,7 @@ index d90db2c5..3133550e 100644
  if __name__ == '__main__':
      unittest.main()
 diff --git a/dm/tools/tests/test_aot_cache.py b/dm/tools/tests/test_aot_cache.py
-index c1c4e61a..2475c138 100644
+index c1c4e61a3..2475c1386 100644
 --- a/dm/tools/tests/test_aot_cache.py
 +++ b/dm/tools/tests/test_aot_cache.py
 @@ -15,7 +15,7 @@ import arm64_ref as ref
@@ -292,7 +291,7 @@ index c1c4e61a..2475c138 100644
      def test_a_function_that_needs_an_undefined_runtime_symbol_is_stubbed_from_the_recorded_symbols(self):
          d = (D, struct.pack('<2I', 0x91000400, aot_lift.RET))   # add x0, x0, #1 ; ret
 diff --git a/dm/tools/tests/test_aot_simd.py b/dm/tools/tests/test_aot_simd.py
-index 69302b42..41e0bb36 100644
+index 69302b421..41e0bb367 100644
 --- a/dm/tools/tests/test_aot_simd.py
 +++ b/dm/tools/tests/test_aot_simd.py
 @@ -93,17 +93,18 @@ class Harness:
@@ -406,7 +405,7 @@ index 69302b42..41e0bb36 100644
  
  if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_aot_stub.py b/dm/tools/tests/test_aot_stub.py
-index e24826fa..8f6b7b10 100644
+index e24826fa5..8f6b7b106 100644
 --- a/dm/tools/tests/test_aot_stub.py
 +++ b/dm/tools/tests/test_aot_stub.py
 @@ -17,13 +17,13 @@ from test_aot_t3 import MEM, SP, READY, same
@@ -445,7 +444,7 @@ index e24826fa..8f6b7b10 100644
          finally: a.close()
  
 diff --git a/dm/tools/tests/test_elf_module.py b/dm/tools/tests/test_elf_module.py
-index a04dbd83..d8c73123 100644
+index a04dbd830..d8c73123a 100644
 --- a/dm/tools/tests/test_elf_module.py
 +++ b/dm/tools/tests/test_elf_module.py
 @@ -211,7 +211,7 @@ class LoadingWithJit(unittest.TestCase):
@@ -459,7 +458,7 @@ index a04dbd83..d8c73123 100644
                      aot.reset(); same(self, ms.call('c_main', regs), w, f'{regs}')
 diff --git a/dm/tools/tests/test_lift_coverage.py b/dm/tools/tests/test_lift_coverage.py
 new file mode 100644
-index 00000000..efd845fe
+index 000000000..efd845fe8
 --- /dev/null
 +++ b/dm/tools/tests/test_lift_coverage.py
 @@ -0,0 +1,46 @@

@@ -25,10 +25,22 @@ from pathlib import Path
 from typing import Callable
 
 if __package__:
+    from . import archive_guard as ag
     from . import toolchain as tc
 else:                                       # pragma: no cover - script mode
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from nspb_qt.win import archive_guard as ag
     from nspb_qt.win import toolchain as tc
+
+
+MAX_LLVM_ENTRIES = 80_000
+MAX_LLVM_BYTES = 3 * 1024 * 1024 * 1024
+MAX_DOTNET_ENTRIES = 80_000
+MAX_DOTNET_BYTES = 3 * 1024 * 1024 * 1024
+MAX_ZSTD_ENTRIES = 1_000
+MAX_ZSTD_BYTES = 128 * 1024 * 1024
+MAX_METAL_ENTRIES = 80_000
+MAX_METAL_BYTES = 4 * 1024 * 1024 * 1024
 
 
 class DownloadError(Exception):
@@ -82,14 +94,16 @@ def rank_by_speed(urls: list[str], log: Callable[[str], None],
     return [u for _, u in results]
 
 
-def download(url: str, dest: Path, sha256: str, size: int | None = None,
+def download(url: str, dest: Path, sha256: str | None = None, size: int | None = None,
              log: Callable[[str], None] | None = None,
              progress: Callable[[int, int], None] | None = None,
              algo: str = 'sha256') -> Path:
-    """Fetch `url` into `dest`, verifying its digest.
+    """Fetch `url` into `dest`, verifying its digest when `sha256` is provided.
 
     Downloads to a `.part` file and renames on success, so an interrupted download never looks
-    like a usable archive on the next start.
+    like a usable archive on the next start. When `sha256` is `None` (for example an app update
+    release without an API digest), download-side digest pinning is skipped so `stage_zip` can
+    perform the downstream verification. Passing any string enforces strict digest matching.
 
     `algo` exists because Microsoft publishes SHA-512 for the .NET archives (their
     `releases.json` hashes are 128 hex characters, not 64) and we use their number rather than a
@@ -99,7 +113,7 @@ def download(url: str, dest: Path, sha256: str, size: int | None = None,
     log = log or (lambda s: None)
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.is_file():
+    if sha256 is not None and dest.is_file():
         got = digest_of(dest, algo)
         if got == sha256.lower():
             log(f'cached: {dest.name} ({got[:16]}…)')
@@ -143,7 +157,7 @@ def download(url: str, dest: Path, sha256: str, size: int | None = None,
             errors.append(f'{u}: {e}')
             continue
         got = h.hexdigest()
-        if got != sha256.lower():
+        if sha256 is not None and got != sha256.lower():
             # A mirror that serves different bytes is rejected exactly like a corrupted direct
             # download: the hash is the only thing that says the toolchain is the one we tested.
             part.unlink(missing_ok=True)
@@ -156,7 +170,7 @@ def download(url: str, dest: Path, sha256: str, size: int | None = None,
         if size and total != size:
             log(f'note: {dest.name} is {total} bytes, the pinned size says {size} — content '
                 f'verified by {algo.upper()}, continuing')
-        part.replace(dest)
+        ag.safe_replace(part, dest)
         log(f'downloaded {dest.name} ({total / 2**20:.0f} MiB in {time.time() - t0:.0f} s, '
             f'{algo} {got[:16]}…)')
         return dest
@@ -217,47 +231,40 @@ def install_llvm(arch: str | None = None, dest: Path | None = None,
         if not zpath.is_file():
             raise DownloadError(f'{zpath.name} is not in the download cache: download it first')
         log(f'unpacking {zpath.name} → {target} (about 1 GiB on disk)')
-        staging = root / f'.unpack-{tc.LLVM_MINGW_VERSION}'
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
+        staging_root = root / f'.unpack-{tc.LLVM_MINGW_VERSION}'
+        ag.rmtree_force(staging_root)
+        staging_root.mkdir(parents=True, exist_ok=True)
         try:
-            with zipfile.ZipFile(zpath) as z:
-                bad = z.testzip()
-                if bad:
-                    raise DownloadError(f'{zpath.name} is corrupt (first bad member: {bad})')
-                # Unpacking 1 GiB takes long enough to look stuck (reported: "can unpacking also
-                # have progress"). Count uncompressed bytes against the archive's own total, which
-                # is the only measure that advances evenly — a file count stalls on the big files.
-                members = [i for i in z.infolist() if not i.is_dir()]
-                grand = sum(i.file_size for i in members) or 1
-                done = 0
-                for info in members:
-                    rel = _strip_root(info.filename)
-                    if not rel:
-                        continue
-                    out = staging / rel
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    with z.open(info) as src, open(out, 'wb') as dst:
-                        shutil.copyfileobj(src, dst, 1 << 20)
-                    done += info.file_size
-                    if unpack_progress:
-                        unpack_progress(done, grand)
-                    # the zip stores no Unix modes: mark everything in bin/ executable
-                    if out.parent.name == 'bin':
+            quota = ag.ArchiveQuota(max_entries=MAX_LLVM_ENTRIES, max_bytes=MAX_LLVM_BYTES)
+            ag.extract_zip_safely(
+                zpath,
+                staging_root,
+                quota=quota,
+                unpack_progress=unpack_progress,
+                verify_crc=True,
+                log=log,
+                error_cls=DownloadError,
+            )
+            inner = [p for p in staging_root.iterdir()]
+            staged_src = inner[0] if (len(inner) == 1 and inner[0].is_dir()) else staging_root
+            bin_dir = staged_src / 'bin'
+            if bin_dir.is_dir():
+                for item in bin_dir.iterdir():
+                    if item.is_file():
                         try:
-                            out.chmod(0o755)
+                            item.chmod(0o755)
                         except OSError:
                             pass
+            ag.install_staged_tree(
+                staged_src,
+                target,
+                validator=lambda d: (d / 'bin' / 'clang.exe').is_file(),
+                error_cls=DownloadError,
+            )
         except zipfile.BadZipFile as e:
-            shutil.rmtree(staging, ignore_errors=True)
             raise DownloadError(f'{zpath.name} is not a valid zip: {e}') from e
-        # the archive's single top folder becomes our versioned folder
-        inner = [p for p in staging.iterdir()]
-        if len(inner) == 1 and inner[0].is_dir():
-            staging = inner[0]
-        shutil.rmtree(target, ignore_errors=True)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        staging.replace(target)
+        finally:
+            ag.rmtree_force(staging_root)
         log(f'LLVM-MinGW {tc.LLVM_MINGW_VERSION} unpacked: {target}')
 
     def clang_runs() -> tuple[bool, str]:
@@ -335,41 +342,104 @@ def install_dotnet(dest: Path | None = None,
                      log=log, progress=progress, algo=asset.get('algo', 'sha256'))
     log(f'unpacking {zpath.name} → {target} (about 900 MB on disk)')
     staging = root / f'.unpack-dotnet-{tc.DOTNET_VERSION}'
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
+    ag.rmtree_force(staging)
+    staging.mkdir(parents=True, exist_ok=True)
     try:
-        with zipfile.ZipFile(zpath) as z:
-            bad = z.testzip()
-            if bad:
-                raise DownloadError(f'{zpath.name} is corrupt (first bad member: {bad})')
-            # No top-level folder in this zip: members are host/, sdk/, shared/ directly. Every
-            # path is taken as-is, which is what makes dotnet.exe land at the root.
-            members = [i for i in z.infolist() if not i.is_dir()]
-            grand = sum(i.file_size for i in members) or 1
-            done = 0
-            for info in members:
-                out = staging / info.filename
-                # a zip member may try to escape the target (../ in the name)
-                if not str(out.resolve()).startswith(str(staging.resolve())):
-                    continue
-                out.parent.mkdir(parents=True, exist_ok=True)
-                with z.open(info) as src, open(out, 'wb') as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
-                done += info.file_size
-                if unpack_progress:
-                    unpack_progress(done, grand)
+        quota = ag.ArchiveQuota(max_entries=MAX_DOTNET_ENTRIES, max_bytes=MAX_DOTNET_BYTES)
+        ag.extract_zip_safely(
+            zpath,
+            staging,
+            quota=quota,
+            unpack_progress=unpack_progress,
+            verify_crc=True,
+            log=log,
+            error_cls=DownloadError,
+        )
+        if not (staging / 'dotnet.exe').is_file():
+            raise DownloadError(
+                f'{zpath.name} unpacked without dotnet.exe at its root: the release '
+                'layout changed, so install the SDK from dotnet.microsoft.com instead'
+            )
+        ag.install_staged_tree(
+            staging,
+            target,
+            validator=lambda d: (d / 'dotnet.exe').is_file(),
+            error_cls=DownloadError,
+        )
     except zipfile.BadZipFile as e:
-        shutil.rmtree(staging, ignore_errors=True)
         raise DownloadError(f'{zpath.name} is not a valid zip: {e}') from e
-    if not (staging / 'dotnet.exe').is_file():
-        shutil.rmtree(staging, ignore_errors=True)
-        raise DownloadError(f'{zpath.name} unpacked without dotnet.exe at its root: the release '
-                            'layout changed; install the SDK from dotnet.microsoft.com instead')
-    shutil.rmtree(target, ignore_errors=True)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staging.replace(target)
+    finally:
+        ag.rmtree_force(staging)
     log(f'.NET SDK {tc.DOTNET_VERSION} installed: {target}')
     return target
+
+
+_MAX_PYTHON_FILES = 4_000
+_MAX_PYTHON_BYTES = 150 * 1024 * 1024
+
+
+def _unpack_python_nupkg(nupkg: Path, root: Path, target: Path,
+                         log: Callable[[str], None]) -> bool:
+    """Unpack the `tools/` subtree of the official Python NuGet archive into `target`.
+
+    Used when the WiX Burn installer (`python-3.12.10-amd64.exe`) cannot write to `target`
+    because another Python 3.12 MSI is already registered on the system (per-machine install at
+    `C:\\Program Files\\Python312`, a newer 3.12 patch, or a locked MSI transaction). Unpacking
+    the NuGet archive requires no Windows Installer registration and never uninstalls or modifies
+    the user's existing system Python.
+    """
+    staging = root / f'.unpack-python-{tc.PYTHON_VERSION}'
+    ag.rmtree_force(staging)
+    try:
+        staging.mkdir(parents=True, exist_ok=True)
+        quota = ag.ArchiveQuota(max_entries=_MAX_PYTHON_FILES, max_bytes=_MAX_PYTHON_BYTES)
+
+        def _select_tools_member(clean_rel: str) -> str | None:
+            if not clean_rel.startswith('tools/'):
+                return None
+            sub = clean_rel[len('tools/'):]
+            return sub if sub else None
+
+        ag.extract_zip_safely(
+            nupkg,
+            staging,
+            quota=quota,
+            allow_symlinks=False,
+            map_relpath=_select_tools_member,
+            log=log,
+            error_cls=DownloadError,
+        )
+        for item in staging.rglob('*'):
+            if item.is_file() and item.suffix.lower() in ('.exe', '.dll', '.pyd'):
+                try:
+                    item.chmod(0o755)
+                except OSError:
+                    pass
+        if not (staging / 'python.exe').is_file():
+            raise DownloadError(f'{nupkg.name} did not contain tools/python.exe')
+        ag.install_staged_tree(
+            staging,
+            target,
+            validator=lambda d: (d / 'python.exe').is_file(),
+            error_cls=DownloadError,
+        )
+    except (OSError, zipfile.BadZipFile, DownloadError) as e:
+        if not tc._runs_quiet(target / 'python.exe'):
+            ag.rmtree_force(target)
+        log(f'standalone Python package unpack failed: {e}')
+        return False
+    finally:
+        ag.rmtree_force(staging)
+
+    try:
+        subprocess.run(
+            [str(target / 'python.exe'), '-m', 'ensurepip', '--default-pip'],
+            capture_output=True, text=True, errors='replace',
+            timeout=180, env=tc._clean_python_env(), **tc.no_window(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
 
 
 def install_python(dest: Path | None = None,
@@ -398,19 +468,47 @@ def install_python(dest: Path | None = None,
     exe = download(asset['url'], cache / asset['name'], asset['sha256'], asset['size'],
                    log=log, progress=progress)
     log(f'installing Python {tc.PYTHON_VERSION} → {target} (per-user, no administrator rights)')
-    cmd = [str(exe), '/quiet', '/norestart', 'InstallAllUsers=0',
-           f'TargetDir={target}', 'Include_pip=1', 'Include_launcher=0',
-           'AssociateFiles=0', 'Shortcuts=0', 'PrependPath=0', 'Include_doc=0']
+    base_flags = ['/quiet', '/norestart', 'InstallAllUsers=0',
+                  f'TargetDir={target}', 'Include_pip=1', 'Include_launcher=0',
+                  'AssociateFiles=0', 'Shortcuts=0', 'PrependPath=0', 'Include_doc=0']
+    cmd = [str(exe)] + base_flags
     r = subprocess.run(cmd, capture_output=True, text=True, errors='replace',
                        timeout=900, **tc.no_window())
-    if r.returncode != 0 or not tc._runs_quiet(target / 'python.exe'):
+    runs_ok = tc._runs_quiet(target / 'python.exe') if r.returncode == 0 else False
+    if r.returncode == 0 and not runs_ok:
+        # When Python 3.12.10 was installed previously into `target` and its folder was deleted by
+        # hand without running the MSI uninstaller, CPython's WiX Burn bootstrapper converts
+        # `INSTALL` into `MODIFY` and exits 0 without writing files; `/repair` restores them.
+        log(f'Python {tc.PYTHON_VERSION} already registered in Windows Installer; running /repair → {target}')
+        r = subprocess.run([str(exe), '/repair'] + base_flags, capture_output=True, text=True,
+                           errors='replace', timeout=900, **tc.no_window())
+        runs_ok = tc._runs_quiet(target / 'python.exe') if r.returncode == 0 else False
+    if not runs_ok:
+        # Another Python 3.12 installation on the machine (e.g. a system-wide install in
+        # `C:\Program Files\Python312`, a different `TargetDirRegistryKey`, or MSI error 1603/1638)
+        # prevents the Burn installer from writing to `target`. Never run `/uninstall` (which
+        # would remove or break the user's system Python); unpack the official standalone NuGet
+        # package directly into `target` instead.
+        log(f'Windows Installer could not place Python {tc.PYTHON_VERSION} into {target} '
+            f'(exit {r.returncode}); unpacking standalone package into {target}')
+        try:
+            nupkg_asset = tc.PYTHON_NUPKG_ASSET
+            nupkg = download(nupkg_asset['url'], cache / nupkg_asset['name'],
+                             nupkg_asset['sha256'], nupkg_asset['size'],
+                             log=log, progress=progress)
+            if _unpack_python_nupkg(nupkg, root, target, log):
+                runs_ok = tc._runs_quiet(target / 'python.exe')
+        except DownloadError as e:
+            log(f'standalone package download failed: {e}')
+    if not runs_ok:
+        shutil.rmtree(target, ignore_errors=True)
         log(f'installer exit {r.returncode}: {(r.stdout or r.stderr or "")[:300]}')
         raise DownloadError(
             f'Python {tc.PYTHON_VERSION} did not install (exit {r.returncode}). '
             f'Install it by hand from python.org, or point "python_dir" in toolchain.json at an '
             f'existing interpreter.')
     ver = subprocess.run([str(target / 'python.exe'), '--version'], capture_output=True,
-                         text=True, timeout=60, **tc.no_window())
+                         text=True, timeout=60, env=tc._clean_python_env(), **tc.no_window())
     log(f'Python installed: {(ver.stdout or ver.stderr or "").strip()} at {target}')
     return target
 
@@ -437,31 +535,36 @@ def install_zstd(dest: Path | None = None,
     zpath = download(asset['url'], cache / asset['name'], asset['sha256'], asset['size'],
                      log=log, progress=progress)
     log(f'unpacking {zpath.name} → {target}')
-    staging = root / '.unpack-zstd'
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
+    staging_root = root / '.unpack-zstd'
+    ag.rmtree_force(staging_root)
+    staging_root.mkdir(parents=True, exist_ok=True)
     try:
-        with zipfile.ZipFile(zpath) as z:
-            for info in z.infolist():
-                if info.is_dir():
-                    continue
-                out = staging / _strip_root(info.filename)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                with z.open(info) as src, open(out, 'wb') as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
+        quota = ag.ArchiveQuota(max_entries=MAX_ZSTD_ENTRIES, max_bytes=MAX_ZSTD_BYTES)
+        ag.extract_zip_safely(
+            zpath,
+            staging_root,
+            quota=quota,
+            unpack_progress=unpack_progress,
+            log=log,
+            error_cls=DownloadError,
+        )
+        inner = [q for q in staging_root.iterdir()]
+        staged_src = inner[0] if (len(inner) == 1 and inner[0].is_dir()) else staging_root
+        if not (staged_src / 'zstd.exe').is_file():
+            raise DownloadError(
+                f'{zpath.name} unpacked without zstd.exe: the release layout changed, so '
+                'install zstd by hand and point "zstd_dir" in toolchain.json at it'
+            )
+        ag.install_staged_tree(
+            staged_src,
+            target,
+            validator=lambda d: (d / 'zstd.exe').is_file(),
+            error_cls=DownloadError,
+        )
     except zipfile.BadZipFile as e:
-        shutil.rmtree(staging, ignore_errors=True)
         raise DownloadError(f'{zpath.name} is not a valid zip: {e}') from e
-    inner = [q for q in staging.iterdir()]
-    if len(inner) == 1 and inner[0].is_dir():
-        staging = inner[0]
-    shutil.rmtree(target, ignore_errors=True)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staging.replace(target)
-    if not exe.is_file():
-        shutil.rmtree(target, ignore_errors=True)
-        raise DownloadError(f'{zpath.name} unpacked without zstd.exe: the release layout changed; '
-                            'install zstd by hand and point "zstd_dir" in toolchain.json at it')
+    finally:
+        ag.rmtree_force(staging_root)
     log(f'zstd installed: {exe}')
     return exe
 
@@ -496,8 +599,7 @@ def install_git(arch: str | None = None, dest: Path | None = None,
     if exe.is_file():
         log(f'git is already installed: {exe}')
         return exe
-    base = Path(__file__).resolve().parents[2]
-    cache = base / '.tools' / 'downloads'
+    cache = tc.tools_dir() / 'downloads'
     cache.mkdir(parents=True, exist_ok=True)
     url = f'{tc.GIT_RELEASE_URL}/{asset["name"]}'
     log(f'downloading {asset["name"]} ({asset["size"] // 1048576 if asset["size"] else "~57"} MB)')
@@ -579,30 +681,34 @@ def install_metal_from_zip(zip_path: Path, dest: Path | None = None,
         log(f'unpacking {src.name} …')
     dest = Path(dest) if dest else tc.tools_dir() / 'metal-developer-tools'
     staging = dest.parent / (dest.name + '-staging')
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
+    ag.rmtree_force(staging)
+    staging.mkdir(parents=True, exist_ok=True)
     try:
-        with _zf.ZipFile(src) as z:
-            bad = [i.filename for i in z.infolist() if i.filename.startswith('/') or '..' in Path(i.filename).parts]
-            if bad:
-                raise DownloadError(f'unsafe paths inside {src.name}: {bad[:3]}')
-            z.extractall(staging)
+        quota = ag.ArchiveQuota(max_entries=MAX_METAL_ENTRIES, max_bytes=MAX_METAL_BYTES)
+        ag.extract_zip_safely(
+            src,
+            staging,
+            quota=quota,
+            log=log,
+            error_cls=DownloadError,
+        )
+        hit = tc.resolve_metal_dir(staging)
+        if hit is None or not ag.is_same_or_within(hit, staging):
+            raise DownloadError(
+                f'{src.name} does not look like Metal Developer Tools '
+                '(no metal.exe in bin/ or ios/bin/)'
+            )
+        tc.repair_tbd_stubs(hit, log=log, quota=quota, error_cls=DownloadError)
+        ag.install_staged_tree(
+            hit,
+            dest,
+            validator=lambda d: tc.resolve_metal_dir(d) is not None,
+            error_cls=DownloadError,
+        )
     except _zf.BadZipFile as e:
-        shutil.rmtree(staging, ignore_errors=True)
         raise DownloadError(f'{src.name} is not a zip file ({e})') from e
-
-    def has_metal(root: Path) -> bool:
-        return (root / 'bin' / 'metal.exe').is_file() or (root / 'ios' / 'bin' / 'metal.exe').is_file()
-
-    roots = [staging] + [p for p in staging.iterdir() if p.is_dir()]   # zip may or may not carry a top folder
-    hit = next((r for r in roots if has_metal(r)), None)
-    if hit is None:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise DownloadError(f'{src.name} does not look like Metal Developer Tools '
-                            '(no metal.exe in bin/ or ios/bin/)')
-    shutil.rmtree(dest, ignore_errors=True)
-    hit.rename(dest)
-    shutil.rmtree(staging, ignore_errors=True)
+    finally:
+        ag.rmtree_force(staging)
     if log:
         log(f'Metal Developer Tools unpacked to {dest}')
     return dest

@@ -19,7 +19,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: The four mutex and condition-key kernel calls run in C behind NX2LINUX_SVC_NATIVE, off by default, to take them out of the GIL
 Issue: Sunshine-Off/NX2Linux#19
-
 ---
  dm/tools/horizon_hle.py               |   3 +-
  dm/tools/horizon_run.py               |   1 +
@@ -31,7 +30,7 @@ Issue: Sunshine-Off/NX2Linux#19
  create mode 100644 dm/tools/tests/test_aot_svc_native.py
 
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index e358f30c..a1a44305 100644
+index e358f30c9..a1a443051 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -154,7 +154,8 @@ class Horizon:
@@ -45,7 +44,7 @@ index e358f30c..a1a44305 100644
              try: chain = self.where(regs, 14 if tid in (1, 3, 4) else 5)
              except Exception: chain = '?'
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 4e20a20c..dc8acdc8 100644
+index 4e20a20c3..dc8acdc87 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -75,6 +75,7 @@ def main():
@@ -57,7 +56,7 @@ index 4e20a20c..dc8acdc8 100644
          if hasattr(hz, 'nvn'): hz.nvn.pull_stats()
          hz.svc_profile_report()
 diff --git a/dm/tools/horizon_sync.py b/dm/tools/horizon_sync.py
-index 0121e042..d7956993 100644
+index 0121e042a..d7956993a 100644
 --- a/dm/tools/horizon_sync.py
 +++ b/dm/tools/horizon_sync.py
 @@ -2,12 +2,17 @@
@@ -163,7 +162,7 @@ index 0121e042..d7956993 100644
          return None
 diff --git a/dm/tools/tests/test_aot_svc_native.py b/dm/tools/tests/test_aot_svc_native.py
 new file mode 100644
-index 00000000..2e3013c2
+index 000000000..2e3013c21
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_svc_native.py
 @@ -0,0 +1,106 @@
@@ -274,7 +273,7 @@ index 00000000..2e3013c2
 +
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_horizon_sync.py b/dm/tools/tests/test_horizon_sync.py
-index 04bc5e32..9a9f4863 100644
+index 04bc5e32a..9a9f48630 100644
 --- a/dm/tools/tests/test_horizon_sync.py
 +++ b/dm/tools/tests/test_horizon_sync.py
 @@ -1,4 +1,5 @@
@@ -614,7 +613,7 @@ index 04bc5e32..9a9f4863 100644
  
  if __name__ == '__main__': unittest.main()
 diff --git a/docs/linux/architecture.md b/docs/linux/architecture.md
-index 67238eaf..14495f0d 100644
+index 67238eafc..14495f0d9 100644
 --- a/docs/linux/architecture.md
 +++ b/docs/linux/architecture.md
 @@ -31,7 +31,7 @@ The host is a Python program with C libraries. It is not a C program under `dm/h

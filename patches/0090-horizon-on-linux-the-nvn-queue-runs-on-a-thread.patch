@@ -10,7 +10,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux S7bis: the NVN queue replays on its own thread, as a GPU runs behind the game
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_nvn.py            | 62 +++++++++++++++++++++++++-----
  dm/tools/nvn_gpu.py                |  2 +-
@@ -18,7 +17,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  3 files changed, 86 insertions(+), 11 deletions(-)
 
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 484414a..ac95195 100644
+index 484414a59..ac9519527 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -4,7 +4,7 @@ What exists: devices and limits (Tegra X1 values), memory pools and buffers over
@@ -159,7 +158,7 @@ index 484414a..ac95195 100644
 +        if hz.nvn.gpu and os.environ.get('NX2LINUX_NVN_ASYNC', '1') != '0': hz.nvn.start_worker(); hz.log('[nvn] the queue runs on its own thread')   # NX2LINUX_NVN_ASYNC=0: the submitting thread replays
      r[0] = hz.nvn.lookup(hz.cstring(r[0]))
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index d8257a6..a7ef0e0 100644
+index d8257a65f..a7ef0e0d2 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -463,7 +463,7 @@ class GpuBackend:
@@ -172,7 +171,7 @@ index d8257a6..a7ef0e0 100644
          self.stats['draws'] += 1
          for p in rts: self.target_draws[p] = self.target_draws.get(p, 0) + 1
 diff --git a/dm/tools/tests/test_horizon_nvn.py b/dm/tools/tests/test_horizon_nvn.py
-index c9f1314..4e32403 100644
+index c9f131466..4e324031f 100644
 --- a/dm/tools/tests/test_horizon_nvn.py
 +++ b/dm/tools/tests/test_horizon_nvn.py
 @@ -110,5 +110,38 @@ class Recording(unittest.TestCase):

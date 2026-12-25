@@ -50,14 +50,14 @@ class Fixture(unittest.TestCase):
         self.r = self.tmp / 'repo'; self.r.mkdir()
         git(self.r, 'init', '-q', '-b', 'main')
         (self.r / 'tools').mkdir()
-        for f in ('engine.py', 'patches.py'): shutil.copy(TOOLS / f, self.r / 'tools' / f)
+        for f in ('engine.py', 'patches.py', 'bump_candidates.py'): shutil.copy(TOOLS / f, self.r / 'tools' / f)
         shutil.copy(REPO / '.ignore', self.r / '.ignore')
         (self.r / '.gitignore').write_text('/engine/\n__pycache__/\n')
         (self.r / '.upstream-ref').write_text(self.up1 + '\n')
         (self.r / 'patches').mkdir()
         self.add_patch('0001-line-2.patch', 'dm/a.c', 'line1\nline2 fork\nline3\nline4\nline5\nline6\nline7\n', 'Make line 2 the fork\'s')
         git(self.r, 'add', '-A'); git(self.r, 'commit', '-q', '-m', 'fork')
-        self.env = dict(BASE_ENV, NX2APPLE_ENGINE_URL=str(self.up), PATCHES_TMP=str(self.tmp))
+        self.env = dict(BASE_ENV, NX2APPLE_ENGINE_URL=str(self.up), PATCHES_TMP=str(self.tmp), NX2APPLE_NO_CANDIDATES='1')
         self.eng = self.r / 'engine'
 
     def wu(self, path, text, root=None):
@@ -86,6 +86,36 @@ class Fixture(unittest.TestCase):
         return git(self.up, 'rev-parse', 'HEAD')
 
 
+class EnsureRepo(Fixture):
+    """The engine folder a failed first sync leaves behind: empty trees are the Windows case
+    (git missing, the failure hit right after mkdir), and a retry must start over instead of
+    stopping on the same line forever. A folder with real content still refuses."""
+
+    def test_an_empty_leftover_folder_is_removed_and_the_repo_inited(self):
+        (self.eng / 'sub').mkdir(parents=True)          # dirs only: no file anywhere
+        E.ensure_repo(self.eng)
+        self.assertTrue(E.is_repo(self.eng))
+        self.assertTrue((self.eng / '.git').is_dir())
+
+    def test_a_folder_with_a_real_file_still_refuses(self):
+        (self.eng / 'sub').mkdir(parents=True)
+        (self.eng / 'sub' / 'keep.txt').write_text('data')
+        with self.assertRaises(E.Fail):
+            E.ensure_repo(self.eng)
+        self.assertFalse(E.is_repo(self.eng))
+        self.assertTrue((self.eng / 'sub' / 'keep.txt').is_file())   # nothing deleted
+
+    def test_a_real_symlink_is_left_alone(self):
+        # macOS/Linux check symlinks out as symlinks; the walk must not treat one as junk
+        (self.eng / 'usr/lib').mkdir(parents=True)
+        (self.eng / 'usr/lib/libSystem.B.tbd').write_text('--- !tapi-tbd-v3\n')
+        (self.eng / 'usr/lib/libSystem.tbd').symlink_to('libSystem.B.tbd')
+        with self.assertRaises(E.Fail):
+            E.ensure_repo(self.eng)
+        self.assertTrue((self.eng / 'usr/lib/libSystem.tbd').is_symlink())
+
+
+
 class Sync(Fixture):
     def test_sync_builds_the_pin_plus_one_commit_per_patch_and_the_generated_files(self):
         out = self.tool('sync')
@@ -96,6 +126,14 @@ class Sync(Fixture):
         self.assertEqual((self.eng / 'dm/fork_patches.txt').read_text(), 'line-2\n')
         self.assertEqual(git(self.eng, 'rev-parse', '--abbrev-ref', 'HEAD'), 'nx2apple')
         self.assertEqual(git(self.eng, 'status', '--porcelain'), '')
+
+    def test_sync_succeeds_when_global_autocrlf_is_true(self):
+        # Windows sets core.autocrlf=true globally; checkout must not write CRLF and make `git am -3` fail on local changes
+        env = dict(self.env, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.autocrlf', GIT_CONFIG_VALUE_0='true')
+        out = self.tool('sync', env=env)
+        self.assertIn('ready, 1 patches', out)
+        self.assertEqual(git(self.eng, 'config', '--local', '--get', 'core.autocrlf'), 'false')
+        self.assertNotIn(b'\r\n', (self.eng / 'dm/a.c').read_bytes())
 
     def test_a_second_sync_is_a_no_op_and_quiet_prints_nothing(self):
         self.tool('sync')
@@ -149,6 +187,28 @@ class Sync(Fixture):
 
     def test_the_seed_option_is_gone(self):
         self.tool('--seed', str(self.tmp), 'sync', expect=2)
+
+    def test_sync_appends_fork_settings_doc_idempotently(self):
+        up2 = self.up_commit('docs/settings.md', '# Settings\n\nUpstream settings.\n', 'add settings doc')
+        (self.r / '.upstream-ref').write_text(up2 + '\n', encoding='utf-8')
+        (self.r / 'patches/fork_settings.md').write_text(
+            '## NX2Apple Fork Settings\n\n### Shader prefetch\n\nFork details.\n',
+            encoding='utf-8',
+        )
+        self.tool('sync')
+        first = (self.eng / 'docs/settings.md').read_bytes()
+        text = first.decode('utf-8')
+        self.assertIn('Upstream settings.', text)
+        self.assertIn('## NX2Apple Fork Settings', text)
+        self.assertIn('### Shader prefetch', text)
+        self.assertEqual(text.count(E.P.FORK_SETTINGS_BEGIN), 1)
+        self.assertEqual(text.count(E.P.FORK_SETTINGS_END), 1)
+        self.assertEqual(git(self.eng, 'status', '--porcelain'), '')
+
+        self.tool('sync', '--force')
+        second = (self.eng / 'docs/settings.md').read_bytes()
+        self.assertEqual(first, second)
+        self.assertEqual(git(self.eng, 'status', '--porcelain'), '')
 
 
 class Hook(Fixture):
@@ -264,6 +324,18 @@ class LocalWork(Fixture):
         self.assertIn('shader chain', out)
         self.assertFalse((self.r / 'patches/0002-touch-the-chain.patch').exists())
 
+    def test_export_excludes_settings_md(self):
+        self.tool('sync')
+        self.wu('dm/b.c', 'b1\nb2 engine\n', self.eng)
+        self.wu('docs/settings.md', '# Settings\n\nLocal doc edit.\n', self.eng)
+        git(self.eng, 'add', '-A')
+        git(self.eng, 'commit', '-q', '-m', 'Change b2 and settings doc')
+        out = self.tool('export', '--reason', 'r', '--issue', 'LNPANDY/NX2Apple#9')
+        self.assertIn('wrote patches/0002-change-b2-and-settings-doc.patch', out)
+        text = (self.r / 'patches/0002-change-b2-and-settings-doc.patch').read_text(encoding='utf-8')
+        self.assertIn('dm/b.c', text)
+        self.assertNotIn('docs/settings.md', text)
+
 
 class CheckAndBump(Fixture):
     def test_check_passes_and_rejects_an_incomplete_header(self):
@@ -285,6 +357,18 @@ class CheckAndBump(Fixture):
         out = self.tool('check', expect=1)
         self.assertIn('0002-index.patch', out); self.assertIn('generated', out)
 
+    def test_check_rejects_a_patch_that_carries_env_switches_tsv(self):
+        self.add_patch('0002-switches.patch', 'docs/env_switches.tsv', 'DM_X\tdebug\tdm/a.c\tx\n', 'Edit env switches', header='Upstream-Status: fork-only\nReason: r\nIssue: LNPANDY/NX2Apple#1\n')
+        out = self.tool('check', expect=1)
+        self.assertIn('0002-switches.patch', out); self.assertIn('docs/env_switches.tsv', out); self.assertIn('generated', out)
+
+    def test_check_rejects_a_patch_that_carries_settings_md(self):
+        self.add_patch('0002-settings.patch', 'docs/settings.md', '# Settings\n\nhand edit\n', 'Edit settings doc', header='Upstream-Status: fork-only\nReason: r\nIssue: LNPANDY/NX2Apple#1\n')
+        out = self.tool('check', expect=1)
+        self.assertIn('0002-settings.patch', out)
+        self.assertIn('docs/settings.md', out)
+        self.assertIn('generated', out)
+
     def test_bump_drops_a_patch_upstream_took_and_moves_the_pin(self):
         self.tool('sync')
         up2 = self.up_commit('dm/a.c', 'line1\nline2 fork\nline3\nline4\nline5\nline6\nline7\n', 'upstream takes line 2')
@@ -295,6 +379,18 @@ class CheckAndBump(Fixture):
         self.assertFalse((self.r / 'patches/0001-line-2.patch').exists())
         self.tool('sync')
         self.assertEqual((self.eng / 'dm/fork_patches.txt').read_text(), '')
+
+    def test_bump_ends_with_the_candidate_list_also_when_it_cannot_be_made(self):
+        # LNPANDY/NX2Apple#464: the sync workflow cuts the pull request's table from the line `## Candidate commits` on. The lookup is off here
+        # (no network in tests), so the section says why; the exit code stays 0.
+        self.tool('sync')
+        up2 = self.up_commit('dm/b.c', 'b1\nb2\nb3\n', 'upstream 2')
+        for args in (('bump', '--dry', '--to', up2), ('bump', '--to', up2)):
+            out = self.tool(*args)
+            self.assertIn('\n## Candidate commits\n', out)
+            self.assertIn('Not made: NX2APPLE_NO_CANDIDATES is set', out.split('## Candidate commits', 1)[1])
+        out = self.tool('candidates', '--from', self.up1, '--to', up2)
+        self.assertTrue(out.startswith('## Candidate commits'))
 
 
 class Relink(Fixture):
@@ -360,8 +456,38 @@ class Tree(Fixture):
         self.assertEqual(eid, E.engine_id(self.r)); self.assertIn(eid, said)
         self.assertIn('line-2', (out / 'dm/fork_patches.txt').read_text())
         self.assertTrue((out / 'AGENTS.md').is_file())
+        manifest = out / '.engine-files'
+        self.assertTrue(manifest.is_file())
+        raw = manifest.read_bytes()
+        self.assertNotIn(b'\r\n', raw)
+        entries = raw.decode('utf-8').splitlines()
+        self.assertEqual(entries, sorted(entries))
+        self.assertIn('.engine-id', entries)
+        self.assertIn('.upstream-ref', entries)
+        self.assertIn('dm/a.c', entries)
+        self.assertIn('dm/fork_patches.txt', entries)
+        self.assertNotIn('.engine-files', entries)
         self.assertFalse((out / '.git').exists()); self.assertFalse((out / '.gitignore').exists())   # no history, no repository files
         self.assertFalse((out / 'tools').exists()); self.assertFalse((out / 'patches').exists())    # nothing of the fork
+
+    def test_tree_manifest_updates_after_adding_bundled_windows_tools(self):
+        self.tool('sync')
+        out, _ = self.make()
+        exe = out / 'dm/tools/nx_extract_bin/nx_extract.exe'
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b'MZ')
+        spv = out / 'dm/gfx/tools/spirv_cross_bin/spirv-cross.exe'
+        spv.parent.mkdir(parents=True, exist_ok=True)
+        spv.write_bytes(b'MZ')
+        said = self.tool('tree-manifest', '--out', str(out))
+        self.assertIn('entries', said)
+        entries = (out / '.engine-files').read_text(encoding='utf-8').splitlines()
+        self.assertIn('dm/tools/nx_extract_bin/nx_extract.exe', entries)
+        self.assertIn('dm/gfx/tools/spirv_cross_bin/spirv-cross.exe', entries)
+        self.assertNotIn('.engine-files', entries)
+        not_tree = self.tmp / 'not-a-tree'
+        not_tree.mkdir()
+        self.tool('tree-manifest', '--out', str(not_tree), expect=2)
 
     def test_a_series_change_without_a_pin_move_changes_the_identity(self):
         self.tool('sync'); out, _ = self.make('one')
@@ -381,9 +507,20 @@ class Tree(Fixture):
         self.assertEqual(h('one.zip'), h('two.zip'))
         with zipfile.ZipFile(self.tmp / 'one.zip') as z:
             names = z.namelist()
-            self.assertEqual(names, sorted(names)); self.assertIn('.engine-id', names); self.assertIn('dm/a.c', names)
+            self.assertEqual(names, sorted(names)); self.assertIn('.engine-id', names); self.assertIn('.upstream-date', names); self.assertIn('dm/a.c', names)
             self.assertEqual({i.date_time for i in z.infolist()}, {E.ZIP_TIME})
             self.assertEqual(z.read('.engine-id').decode(), (out / '.engine-id').read_text())
+            self.assertEqual(z.read('.upstream-date').decode(), (out / '.upstream-date').read_text())
+
+    def test_the_tree_records_the_pins_utc_commit_date(self):
+        import datetime
+        self.tool('sync')
+        out, _ = self.make()
+        ts = int(git(self.eng, 'log', '-1', '--format=%ct', self.up1))
+        expected = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        text = (out / '.upstream-date').read_text(encoding='utf-8').strip()
+        self.assertRegex(text, r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
+        self.assertEqual(text, expected)
 
     def test_executable_bits_and_symlinks_survive(self):
         import stat, zipfile
@@ -423,8 +560,48 @@ class StampKey(Fixture):
         self.tool('sync')
         self.assertEqual(qt_engine.stamp_key(self.r), E.stamp_key(self.r))
         self.assertEqual(qt_engine.engine_root(str(self.r)), str(self.eng))
+        (self.r / 'patches/fork_env_switches.tsv').write_text('# name\tclass\twhere\tmeaning\nDM_TEST_SW\tdebug\tdm/a.c\ttest\n')
+        self.assertEqual(qt_engine.stamp_key(self.r), E.stamp_key(self.r))
+        self.assertTrue(qt_engine.is_stale(str(self.r)))
+        self.assertIn('patches/ changed', self.tool('stale', expect=1))
+        self.tool('sync')
+        self.assertFalse(qt_engine.is_stale(str(self.r)))
         self.add_patch('0002-b.patch', 'dm/b.c', 'b1\nb2 fork\n', 'Change b2', header=HEADER.replace('#1', '#2'))
         self.assertTrue(qt_engine.is_stale(str(self.r)))
+
+    def test_crlf_patch_and_switches_produce_same_stamp_key_and_engine_id(self):
+        sys.path.insert(0, str(REPO / 'frontend-qt'))
+        qt_engine = importlib.import_module('nspb_qt.engine')
+        sw = self.r / 'patches/fork_env_switches.tsv'
+        sw.write_bytes(b'name\tclass\tmeaning\nDM_TEST_SW\tdebug\ttest\n')
+
+        lf_key = E.stamp_key(self.r)
+        lf_eid = E.engine_id(self.r)
+        self.assertEqual(qt_engine.stamp_key(self.r), lf_key)
+
+        for rel in ('.upstream-ref', 'patches/series', 'patches/0001-line-2.patch', 'patches/fork_env_switches.tsv'):
+            p = self.r / rel
+            raw = p.read_bytes().replace(b'\r\n', b'\n')
+            p.write_bytes(raw.replace(b'\n', b'\r\n'))
+            self.assertIn(b'\r\n', p.read_bytes())
+
+        self.assertEqual(E.stamp_key(self.r), lf_key)
+        self.assertEqual(E.engine_id(self.r), lf_eid)
+        self.assertEqual(qt_engine.stamp_key(self.r), lf_key)
+
+        self.tool('sync')
+        self.assertFalse(qt_engine.is_stale(str(self.r)))
+        out = self.tmp / 'tree-crlf'
+        self.tool('tree', '--out', str(out))
+        self.assertEqual((out / '.engine-id').read_bytes(), (lf_eid + '\n').encode('utf-8'))
+
+    def test_build_qt_workflow_disables_autocrlf_before_checkout(self):
+        wf = (REPO / '.github' / 'workflows' / 'build-qt.yml').read_text(encoding='utf-8')
+        win_part = wf.split('runs-on: windows-latest', 1)[1]
+        cfg_pos = win_part.find('core.autocrlf false')
+        co_pos = win_part.find('actions/checkout@')
+        self.assertGreater(cfg_pos, -1, 'build-qt.yml Windows job must disable core.autocrlf')
+        self.assertGreater(co_pos, cfg_pos, 'core.autocrlf false must run before actions/checkout')
 
 
 if __name__ == '__main__':

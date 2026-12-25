@@ -14,7 +14,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: AArch64 -> x86_64 recompilation (NX2Linux S7): module layout, cross-module entries, tail calls and thread-local region found by booting a real game; tests use synthetic code
 Issue: none yet (NX2Linux, branch swann/jalon-s7-first-game)
-
 ---
  dm/tools/aot_runtime.cpp            |  7 ++++-
  dm/tools/elf_module.py              | 38 +++++++++++++++++++++--
@@ -23,7 +22,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7-first-game)
  create mode 100644 dm/tools/tests/test_aot_tailcall.py
 
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index 6d90e85..de91bd3 100644
+index 6d90e85ae..de91bd365 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -188,7 +188,12 @@ Memory *__remill_async_hyper_call(State &st, uint64_t pc, Memory *m) {
@@ -41,7 +40,7 @@ index 6d90e85..de91bd3 100644
  // A call of an import: pc is the address the guest branched to, which names the import
  Memory *import_call(State *st, uint64_t pc, Memory *m) {
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index c721ac6..d5a78b0 100644
+index c721ac647..d5a78b0fa 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -136,7 +136,7 @@ def find_functions(img, text_end, symbols, relocs):
@@ -121,7 +120,7 @@ index c721ac6..d5a78b0 100644
      def run_inits(self):
 diff --git a/dm/tools/tests/test_aot_tailcall.py b/dm/tools/tests/test_aot_tailcall.py
 new file mode 100644
-index 0000000..75d20c6
+index 000000000..75d20c65d
 --- /dev/null
 +++ b/dm/tools/tests/test_aot_tailcall.py
 @@ -0,0 +1,47 @@

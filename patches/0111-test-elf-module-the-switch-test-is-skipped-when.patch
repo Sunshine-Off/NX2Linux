@@ -12,13 +12,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: A test that needs Remill must skip without it, so the Linux CI can run the engine tests without a toolchain
 Issue: Sunshine-Off/NX2Linux#5
-
 ---
  dm/tools/tests/test_elf_module.py | 1 +
  1 file changed, 1 insertion(+)
 
 diff --git a/dm/tools/tests/test_elf_module.py b/dm/tools/tests/test_elf_module.py
-index cb86da2..a04dbd8 100644
+index cb86da2b0..a04dbd830 100644
 --- a/dm/tools/tests/test_elf_module.py
 +++ b/dm/tools/tests/test_elf_module.py
 @@ -220,6 +220,7 @@ class LoadingWithJit(unittest.TestCase):

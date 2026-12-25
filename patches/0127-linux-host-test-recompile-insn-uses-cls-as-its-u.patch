@@ -13,13 +13,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: The test expected a LiftError for the register form of ccmn, which Remill patch 0010 now lifts
 Issue: Sunshine-Off/NX2Linux#16
-
 ---
  dm/tools/tests/test_recompile_insn.py | 3 ++-
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/dm/tools/tests/test_recompile_insn.py b/dm/tools/tests/test_recompile_insn.py
-index 454f2ccb..88fb402a 100644
+index 454f2ccb0..88fb402a1 100644
 --- a/dm/tools/tests/test_recompile_insn.py
 +++ b/dm/tools/tests/test_recompile_insn.py
 @@ -34,7 +34,8 @@ INSNS = [  # (word, expected disassembly)

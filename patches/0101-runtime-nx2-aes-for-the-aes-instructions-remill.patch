@@ -4,20 +4,22 @@ Date: Wed, 4 Nov 2026 00:51:01 +0100
 Subject: [PATCH] runtime: nx2_aes for the AES instructions Remill now lifts
  (remill-patches 0009); tests: crypto, FRSQRTE, FRECPS/FRSQRTS against
  Unicorn, AES FIPS-197 vector
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 Upstream-Status: pending
 Reason: NX2Linux milestone B: the 27 functions of nn::crypto and nn::hid that Remill could not lift (AES, SHA, PMULL, FRSQRTE) now lift; the runtime provides the AES S-box step
 Issue: none yet (NX2Linux, branch Téo/jalon-a-reproductibilite)
-
 ---
  dm/tools/aot_runtime.cpp        | 39 ++++++++++++++++++++++++
  dm/tools/tests/test_aot_simd.py | 54 +++++++++++++++++++++++++++++++++
  2 files changed, 93 insertions(+)
 
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index a832ea5..4a70773 100644
+index a832ea52b..4a70773a6 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -29,6 +29,45 @@ extern "C" uint64_t __nx2_read_cntpct(void) {
@@ -67,7 +69,7 @@ index a832ea5..4a70773 100644
  
  namespace {
 diff --git a/dm/tools/tests/test_aot_simd.py b/dm/tools/tests/test_aot_simd.py
-index 36e48c3..69302b4 100644
+index 36e48c3c5..69302b421 100644
 --- a/dm/tools/tests/test_aot_simd.py
 +++ b/dm/tools/tests/test_aot_simd.py
 @@ -235,6 +235,15 @@ NEON_MORE = (   # batch 6b: scalar SIMD forms, by-element integer forms, and a f

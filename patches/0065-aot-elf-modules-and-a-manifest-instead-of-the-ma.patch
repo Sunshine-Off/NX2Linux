@@ -33,7 +33,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 dm/tools/tests/test_elf_module.py
 
 diff --git a/dm/tools/aot_lift.py b/dm/tools/aot_lift.py
-index ba8bc53..2733e8e 100644
+index ba8bc534f..2733e8efe 100644
 --- a/dm/tools/aot_lift.py
 +++ b/dm/tools/aot_lift.py
 @@ -11,7 +11,7 @@ from pathlib import Path
@@ -68,7 +68,7 @@ index ba8bc53..2733e8e 100644
          buf = ctypes.create_string_buffer(size)
          assert self.lib.aot_peek(base, buf, size) == 0
 diff --git a/dm/tools/aot_runtime.cpp b/dm/tools/aot_runtime.cpp
-index aeb86c2..898d333 100644
+index aeb86c2b1..898d33395 100644
 --- a/dm/tools/aot_runtime.cpp
 +++ b/dm/tools/aot_runtime.cpp
 @@ -52,13 +52,43 @@ uint8_t *guest(uint64_t a, uint64_t n, const char *what) {
@@ -164,7 +164,7 @@ index aeb86c2..898d333 100644
      g_jb = nullptr;
  #define X(i) g->x[i] = st.gpr.x##i.qword;
 diff --git a/dm/tools/aot_runtime.h b/dm/tools/aot_runtime.h
-index c8d4e22..0784979 100644
+index c8d4e221c..07849798a 100644
 --- a/dm/tools/aot_runtime.h
 +++ b/dm/tools/aot_runtime.h
 @@ -6,7 +6,7 @@
@@ -189,7 +189,7 @@ index c8d4e22..0784979 100644
  extern AotWriteHook aot_write_hook;
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
 new file mode 100644
-index 0000000..67154af
+index 000000000..67154af76
 --- /dev/null
 +++ b/dm/tools/elf_module.py
 @@ -0,0 +1,276 @@
@@ -470,7 +470,7 @@ index 0000000..67154af
 +    elf, man = convert_nso(*sys.argv[1:4])
 +    print(elf, man)
 diff --git a/dm/tools/nso2elf.py b/dm/tools/nso2elf.py
-index b347321..8a0a817 100644
+index b34732145..8a0a81799 100644
 --- a/dm/tools/nso2elf.py
 +++ b/dm/tools/nso2elf.py
 @@ -14,8 +14,8 @@ def load(path):
@@ -500,7 +500,7 @@ index b347321..8a0a817 100644
  
  if __name__ == '__main__': main()
 diff --git a/dm/tools/tests/arm64_fixture.py b/dm/tools/tests/arm64_fixture.py
-index 6d5627d..1629e24 100644
+index 6d5627ddc..1629e240d 100644
 --- a/dm/tools/tests/arm64_fixture.py
 +++ b/dm/tools/tests/arm64_fixture.py
 @@ -57,19 +57,13 @@ def text_layout():
@@ -546,7 +546,7 @@ index 6d5627d..1629e24 100644
      # MOD0: magic, dynamic (none: an empty one is at the end of ro), bss start/end, eh_frame_hdr start/end (relative to MOD0), library name offset
      dyn_at = (len(ro) + 15) & ~15; ro += bytes(dyn_at + 16 - len(ro))
 diff --git a/dm/tools/tests/arm64_ref.py b/dm/tools/tests/arm64_ref.py
-index 1051949..9ee272c 100644
+index 10519495e..9ee272c5e 100644
 --- a/dm/tools/tests/arm64_ref.py
 +++ b/dm/tools/tests/arm64_ref.py
 @@ -67,9 +67,9 @@ def run_words(words, cases, steps=100):
@@ -581,7 +581,7 @@ index 1051949..9ee272c 100644
          handler[0] = svc(uc) if svc else None
 diff --git a/dm/tools/tests/module_fixture.py b/dm/tools/tests/module_fixture.py
 new file mode 100644
-index 0000000..5634b68
+index 000000000..5634b681f
 --- /dev/null
 +++ b/dm/tools/tests/module_fixture.py
 @@ -0,0 +1,150 @@
@@ -736,7 +736,7 @@ index 0000000..5634b68
 +    def c_main(c, me): return [STP_PRE(29, 30, 31, -16), 0xBA408000, fx.ADDR(0, 0, 1), fx.MOVZ(1, 3), fx.BL(me + 16, c.fn('plt_hle_add')), LDP_POST(29, 30, 31, 16), RET]
 +    return dict(name='c', funcs=[Fn('plt_hle_add', False, plt('hle_add'), fde=False), Fn('c_main', True, c_main)], imports=[('hle_add', False, 'plt')])
 diff --git a/dm/tools/tests/test_aot_stub.py b/dm/tools/tests/test_aot_stub.py
-index 4cca9fd..20d6830 100644
+index 4cca9fdb8..20d683026 100644
 --- a/dm/tools/tests/test_aot_stub.py
 +++ b/dm/tools/tests/test_aot_stub.py
 @@ -66,11 +66,11 @@ class Stub(unittest.TestCase):
@@ -756,7 +756,7 @@ index 4cca9fd..20d6830 100644
      def test_a_function_that_lifts_but_needs_an_undefined_runtime_symbol_is_stubbed(self):
 diff --git a/dm/tools/tests/test_elf_module.py b/dm/tools/tests/test_elf_module.py
 new file mode 100644
-index 0000000..078b706
+index 000000000..078b706dd
 --- /dev/null
 +++ b/dm/tools/tests/test_elf_module.py
 @@ -0,0 +1,189 @@

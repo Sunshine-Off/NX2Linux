@@ -1,38 +1,48 @@
 file	class	note
-0001-runtime-profile.patch	apple	Apple C host runtime profile
-0003-ios-game-data-folder.patch	apple	by the paths it touches
-0004-ios-slim-ipa.patch	apple	by the paths it touches
-0005-nsp-dotnet-home.patch	apple	by the paths it touches
-0006-nsp-chain-changed-note.patch	apple	by the paths it touches
-0008-bc-cpu-decode.patch	apple	by the paths it touches
-0009-mac-keymap.patch	apple	by the paths it touches
-0010-mac-library-folder.patch	apple	by the paths it touches
-0011-hades2-update-profile.patch	common	Game profile data, platform neutral
-0012-env-switches-verify.patch	common	env_switches.py check, platform neutral
-0014-ios-probe.patch	apple	by the paths it touches
-0015-fork-docs.patch	apple	The fork's launcher planning and release documents
-0016-ref-hle-hid-d2r.patch	common	Reference copy of a HID layer
-0017-fork-patches-stamp.patch	apple	by the paths it touches
-0018-nsp-dotnet-root-verify.patch	apple	by the paths it touches
-0024-games-md-gallery.patch	common	GAMES.md gallery generator
-0031-front-mac-dm-screen.patch	apple	by the paths it touches
-0032-front-mac-hide-the-pointer-after-a-few-idle-seco.patch	apple	by the paths it touches
-0033-lint-c-test-without-workflow.patch	common	Test of the C lint, platform neutral
-0034-metal-a-newer-compiler-of-the-recorded-generatio.patch	apple	by the paths it touches
-0037-totk-1.4.2-frame-step-sites.patch	common	Game profile data, platform neutral
-0040-nsp-derived-profile-without-frame-step.patch	apple	NSP to IPA script (build_ipa_from_nsp.py)
-0041-shared-fonts-a-compact-stand-in-for-a-font-engin.patch	apple	Apple C host and iOS build script (hle_sdk16.c, build_ipa.sh)
-0042-ios-launcher-present-the-document-picker-once-pe.patch	apple	by the paths it touches
-0045-route-c-loader-image-header.patch	apple	Apple C loader (loader.c), not the Linux ELF path
-0046-route-c-game-framework.patch	apple	by the paths it touches
-0047-route-c-framework-build.patch	apple	by the paths it touches
-0048-route-c-framework-tests.patch	apple	by the paths it touches
-0049-dm-framework-env-switch-row.patch	apple	Row for the Apple route C framework switch
-0052-front-progress-hook.patch	apple	by the paths it touches
-0050-route-c-shell.patch	apple	by the paths it touches
-0051-nsp-shell-framework.patch	apple	by the paths it touches
-0053-runtime-profile-every-site.patch	apple	Apple C host and Metal sites. Ambiguous: it touches one Linux file too
-0054-front-mac-start-with-the-pointer-hidden-when-the.patch	apple	by the paths it touches
+0001-ios-game-data-folder.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0004-hades2-update-profile.patch	common	Game profile data, platform neutral
+0005-fork-patches-stamp.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0009-runtime-profile.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0010-front-mac-pointer-hide.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0011-ios-apply-controller-button-mappings-to-physical.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0012-ios-quit-a-game-from-the-in-game-menu-or-by-hold.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0013-nsp-script-hand-the-extraction-and-the-shader-sp.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0017-support-steam-controller-and-shared-mac-control.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0018-tests-update-fixtures-for-shader-progress-and-romfs-validation.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0019-build-ipa-from-nsp-reuse-the-other-platform-s-ro.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0020-ios-touch-controls-layout.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0021-ios-hide-the-settings-gear-during-tv-play-with-a.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0028-mac-app-exit-at-once-with-dm-preflight.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0029-pack-app-the-game-s-name-in-each-of-its-language.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0030-mac-app-an-update-without-control-data-gets-no-b.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0031-mac-library-folder.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0032-shader-prefetch-a-launcher-setting-and-a-profile.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0033-launcher-a-frame-rate-choice-for-games-shown-at.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0035-mac-home-menu-and-background-pause.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0038-bc-cpu-decode.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0039-ios-game-framework.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0040-ios-support-standalone-touch-settings-and.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0041-ios-host-teardown.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0046-ios-audio-add-dm-audio-mix-audio-session-mixing.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0050-ios-fix-bigstack-exit-crash-guest-quit-to-shell.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0052-host-gfx-tools-ios-support-dmmsltr1-shader-trail.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0053-build-add-persistent-build-seeds-and-fast-refres.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0055-gfx-adaptive-ios-memory-pressure-convergence.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0056-gfx-add-dm-nvn-tex-mip-skip-static-texture-mip.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0058-gfx-maximize-concurrent-metal-shader-compilatio.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0036-controllers-apply-radial-stick-deadzones-in-dm-j.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0075-cheats-ios-trampoline-and-scanner.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0080-hid-games-0400a3a01ee4c000-add-virtual-switch-2.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0081-gfx-gpu-bc-to-astc-4x4-transcode.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0082-host-nfc-use-nx2apple-as-the-default-amiibo-nick.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0083-ios-add-in-game-amiibo-bin-picker-and-remove-men.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0084-mac-localize-game-menus-across-10-languages-and.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0085-build-seed-validate-shader-facts-tsv-and-shader.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0086-host-prefer-macos-sdk-usr-lib-ahead-of-usr-local.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0087-ios-localize-in-game-screenshot-toast-messages-v.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0088-build-seed-preserve-dlc-aoc-and-harden-shader-ma.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0089-tools-arm32-xlate-use-binary-stdin-and-lf-fixups.patch	apple	NX2Apple series, taken unchanged at v1.5.5
+0090-tools-romfs-image-include-supplemental-gl-shader.patch	apple	NX2Apple series, taken unchanged at v1.5.5
 0055-arm64-survey-a-read-only-survey-of-a-module-s-aa.patch	linux	ARM64 survey for the recompiler
 0056-tests-arith-lifted-by-remill-and-compiled-to-x86.patch	linux	Tests of Remill lifting and x86_64 compilation
 0057-tests-26-flag-instructions-lifted-by-remill-matc.patch	linux	Tests of Remill lifting
@@ -86,8 +96,6 @@ file	class	note
 0105-linux-host-movie-decoder-decodes-vp8-vp9-by-libv.patch	linux	by the paths it touches
 0106-module-validate-workers-run-with-the-venv-interp.patch	linux	by the paths it touches
 0107-tests-three-stale-or-non-portable-tests-fixed-ao.patch	common	Test fixes. Mostly Linux AOT test, also shared tests. Ambiguous
-0108-env-switches-the-table-lists-dm-font-cache-and.patch	common	Table of DM_* switches, platform neutral
-0109-tests-the-apple-only-tests-are-skipped-off-macos.patch	common	Skips Apple-only tests off macOS. Helps every non-Mac runner
 0110-docs-linux-architecture-md-the-stages-the-host-t.patch	linux	by the paths it touches
 0111-test-elf-module-the-switch-test-is-skipped-when.patch	common	A test that needs Remill skips without it. Helps any runner without the toolchain
 0112-linux-host-a-test-that-the-linux-chain-reaches-n.patch	linux	A test of the Linux chain, which has no Apple counterpart

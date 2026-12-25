@@ -11,7 +11,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: S7bis Linux Horizon layer (fibers, hid, runner, stubs) and AOT/jump-table fixes found booting Xenoblade Chronicles 2; tests use synthetic code and fake guest memory, no game data
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/gen_trivial_overrides.py       |  16 +-
  dm/tools/horizon_fiber.py               |  74 +++++
@@ -29,7 +28,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  create mode 100644 dm/tools/horizon_run.py
 
 diff --git a/dm/tools/gen_trivial_overrides.py b/dm/tools/gen_trivial_overrides.py
-index 78f4bd0..27dc77d 100644
+index 78f4bd0af..27dc77db0 100644
 --- a/dm/tools/gen_trivial_overrides.py
 +++ b/dm/tools/gen_trivial_overrides.py
 @@ -37,15 +37,22 @@ def trivial(ret, body):
@@ -71,7 +70,7 @@ index 78f4bd0..27dc77d 100644
  if __name__ == '__main__': main()
 diff --git a/dm/tools/horizon_fiber.py b/dm/tools/horizon_fiber.py
 new file mode 100644
-index 0000000..f6e6ec4
+index 000000000..f6e6ec4a7
 --- /dev/null
 +++ b/dm/tools/horizon_fiber.py
 @@ -0,0 +1,74 @@
@@ -151,7 +150,7 @@ index 0000000..f6e6ec4
 +    if not hasattr(hz, 'fibers'): hz.fibers = Fibers(hz)
 diff --git a/dm/tools/horizon_hid.py b/dm/tools/horizon_hid.py
 new file mode 100644
-index 0000000..9988315
+index 000000000..998831572
 --- /dev/null
 +++ b/dm/tools/horizon_hid.py
 @@ -0,0 +1,93 @@
@@ -249,7 +248,7 @@ index 0000000..9988315
 +hle('_ZN2nn3hid17GetKeyboardStatesEPNS0_13KeyboardStateEi', 'keyboard state history: not connected')(lambda hz, r: r.__setitem__(0, 0))
 +hle('_ZN2nn3hid16GetGestureStatesEPNS0_12GestureStateEi', 'gesture states: none')(lambda hz, r: r.__setitem__(0, 0))
 diff --git a/dm/tools/horizon_hle.py b/dm/tools/horizon_hle.py
-index 54fdada..55fc2cf 100644
+index 54fdada46..55fc2cfe3 100644
 --- a/dm/tools/horizon_hle.py
 +++ b/dm/tools/horizon_hle.py
 @@ -116,9 +116,12 @@ class Horizon:
@@ -286,7 +285,7 @@ index 54fdada..55fc2cf 100644
  
      # ---- memory ----
 diff --git a/dm/tools/horizon_overrides.py b/dm/tools/horizon_overrides.py
-index 5ec1084..5d94818 100644
+index 5ec108472..5d9481800 100644
 --- a/dm/tools/horizon_overrides.py
 +++ b/dm/tools/horizon_overrides.py
 @@ -32,12 +32,34 @@ noop('_ZN2nn4pctl10InitializeEv', 'connect to the pctl parental controls service
@@ -327,7 +326,7 @@ index 5ec1084..5d94818 100644
      return {sym: (lambda r, f=fn: f(horizon, r)) for sym, (fn, _) in TABLE.items() if sym in exported}
 diff --git a/dm/tools/horizon_profile_xc2.py b/dm/tools/horizon_profile_xc2.py
 new file mode 100644
-index 0000000..7079df3
+index 000000000..7079df37b
 --- /dev/null
 +++ b/dm/tools/horizon_profile_xc2.py
 @@ -0,0 +1,15 @@
@@ -348,7 +347,7 @@ index 0000000..7079df3
 +def sound_init(hz, r): r[0] = 1
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
 new file mode 100644
-index 0000000..b8f9ed2
+index 000000000..b8f9ed25c
 --- /dev/null
 +++ b/dm/tools/horizon_run.py
 @@ -0,0 +1,49 @@
@@ -402,7 +401,7 @@ index 0000000..b8f9ed2
 +
 +if __name__ == '__main__': main()
 diff --git a/dm/tools/horizon_trivial.py b/dm/tools/horizon_trivial.py
-index 285e3e4..27586ae 100644
+index 285e3e4b2..27586aea9 100644
 --- a/dm/tools/horizon_trivial.py
 +++ b/dm/tools/horizon_trivial.py
 @@ -261,3 +261,394 @@ TRIVIAL = [
@@ -801,7 +800,7 @@ index 285e3e4..27586ae 100644
 +    ('mktime', 'local calendar → absolute seconds, host mktime (follows the system time zone)', 'hle_time.c'),
 +]
 diff --git a/dm/tools/tests/test_horizon_services.py b/dm/tools/tests/test_horizon_services.py
-index b613143..9fda5fc 100644
+index b61314355..9fda5fc43 100644
 --- a/dm/tools/tests/test_horizon_services.py
 +++ b/dm/tools/tests/test_horizon_services.py
 @@ -141,6 +141,27 @@ class Oe(unittest.TestCase):

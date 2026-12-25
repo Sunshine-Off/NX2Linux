@@ -13,7 +13,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: Skip the native library tests when the built library is older than the host, instead of failing
 Issue: Sunshine-Off/NX2Linux#19
-
 ---
  dm/tools/horizon_sync.py              | 8 ++++++++
  dm/tools/tests/test_aot_svc_native.py | 1 +
@@ -21,7 +20,7 @@ Issue: Sunshine-Off/NX2Linux#19
  3 files changed, 10 insertions(+)
 
 diff --git a/dm/tools/horizon_sync.py b/dm/tools/horizon_sync.py
-index 04ef6951..0e97104b 100644
+index 04ef69516..0e97104b3 100644
 --- a/dm/tools/horizon_sync.py
 +++ b/dm/tools/horizon_sync.py
 @@ -21,6 +21,14 @@ def library_path(environ=None):
@@ -40,7 +39,7 @@ index 04ef6951..0e97104b 100644
      """True, False, or None when the value is not 0 or 1 (the run then stays on Python and says so)"""
      v = (os.environ if environ is None else environ).get('NX2LINUX_SVC_NATIVE', '0').strip()
 diff --git a/dm/tools/tests/test_aot_svc_native.py b/dm/tools/tests/test_aot_svc_native.py
-index 2e3013c2..67d23b27 100644
+index 2e3013c21..67d23b27d 100644
 --- a/dm/tools/tests/test_aot_svc_native.py
 +++ b/dm/tools/tests/test_aot_svc_native.py
 @@ -12,6 +12,7 @@ import horizon_sync as hs
@@ -52,7 +51,7 @@ index 2e3013c2..67d23b27 100644
  M = (1 << 64) - 1
  STACKS = [STACK + 0x4000 * i for i in range(1, 5)]
 diff --git a/dm/tools/tests/test_horizon_sync.py b/dm/tools/tests/test_horizon_sync.py
-index 4e14a190..28fbdd86 100644
+index 4e14a1908..28fbdd860 100644
 --- a/dm/tools/tests/test_horizon_sync.py
 +++ b/dm/tools/tests/test_horizon_sync.py
 @@ -11,6 +11,7 @@ import horizon_sync as hs

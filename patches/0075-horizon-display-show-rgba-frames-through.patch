@@ -9,7 +9,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: S7bis display path: the Python side of the Vulkan window a recompiled game draws into (linux/host/display.c); the test skips without the library
 Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
-
 ---
  dm/tools/horizon_display.py            | 52 ++++++++++++++++++++++++++
  dm/tools/tests/test_horizon_display.py | 32 ++++++++++++++++
@@ -19,7 +18,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
 
 diff --git a/dm/tools/horizon_display.py b/dm/tools/horizon_display.py
 new file mode 100644
-index 0000000..0a1aa5c
+index 000000000..0a1aa5c5b
 --- /dev/null
 +++ b/dm/tools/horizon_display.py
 @@ -0,0 +1,52 @@
@@ -77,7 +76,7 @@ index 0000000..0a1aa5c
 +    def __exit__(self, *a): self.close()
 diff --git a/dm/tools/tests/test_horizon_display.py b/dm/tools/tests/test_horizon_display.py
 new file mode 100644
-index 0000000..46518d3
+index 000000000..46518d39d
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_display.py
 @@ -0,0 +1,32 @@

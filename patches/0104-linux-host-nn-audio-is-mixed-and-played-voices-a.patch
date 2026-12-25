@@ -4,6 +4,9 @@ Date: Wed, 4 Nov 2026 20:41:59 +0100
 Subject: [PATCH] Linux host: nn::audio is mixed and played (voices, ADPCM,
  sink, audio out), save data has a journal (commit and rollback), movie
  openings are refused explicitly
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 horizon_audio mixes the voices into buses and the sink's channels through libnx2linux_audio.so (SDL3 device, WAV file or nothing); ADPCM is decoded when a buffer is queued. horizon_fs: SaveDir keeps a working copy and commits atomically, with Commit, Unmount and restart semantics of the console, plus rename, set size, delete directory, free space, more mount overloads. horizon_movie: the SDK's Extractor openings fail with its own no-implementation code, counted and named, instead of a decoder that answers 0.
 
@@ -12,7 +15,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux milestone E: the game's audio is played, its saves are written with commit and rollback, and a movie it cannot play fails explicitly
 Issue: none yet (NX2Linux, branch Téo/jalon-e-audio-saves-video)
-
 ---
  dm/tools/horizon_audio.py            | 205 +++++++++++++++++++----
  dm/tools/horizon_fs.py               | 238 ++++++++++++++++++++++++---
@@ -31,7 +33,7 @@ Issue: none yet (NX2Linux, branch Téo/jalon-e-audio-saves-video)
  create mode 100644 dm/tools/tests/test_horizon_movie.py
 
 diff --git a/dm/tools/horizon_audio.py b/dm/tools/horizon_audio.py
-index d2d68bc..8f528b1 100644
+index d2d68bcfe..8f528b1e9 100644
 --- a/dm/tools/horizon_audio.py
 +++ b/dm/tools/horizon_audio.py
 @@ -1,9 +1,9 @@
@@ -347,7 +349,7 @@ index d2d68bc..8f528b1 100644
  
  # ---- device names ----
 diff --git a/dm/tools/horizon_fs.py b/dm/tools/horizon_fs.py
-index 94e3e77..8d424fd 100644
+index 94e3e7718..8d424fd63 100644
 --- a/dm/tools/horizon_fs.py
 +++ b/dm/tools/horizon_fs.py
 @@ -1,7 +1,8 @@
@@ -673,7 +675,7 @@ index 94e3e77..8d424fd 100644
 +    hle(_sym, 'fsp-srv; cache storage is a host directory that stays between runs')(_mount_cache)
 diff --git a/dm/tools/horizon_mix.py b/dm/tools/horizon_mix.py
 new file mode 100644
-index 0000000..e32c99a
+index 000000000..e32c99ad9
 --- /dev/null
 +++ b/dm/tools/horizon_mix.py
 @@ -0,0 +1,68 @@
@@ -747,7 +749,7 @@ index 0000000..e32c99a
 +    def close(self): self.lib.nx2audio_close()
 diff --git a/dm/tools/horizon_movie.py b/dm/tools/horizon_movie.py
 new file mode 100644
-index 0000000..76c5945
+index 000000000..76c5945b5
 --- /dev/null
 +++ b/dm/tools/horizon_movie.py
 @@ -0,0 +1,38 @@
@@ -790,7 +792,7 @@ index 0000000..76c5945
 +
 +_install()
 diff --git a/dm/tools/horizon_overrides.py b/dm/tools/horizon_overrides.py
-index 3f90bac..749a0a5 100644
+index 3f90baccb..749a0a51c 100644
 --- a/dm/tools/horizon_overrides.py
 +++ b/dm/tools/horizon_overrides.py
 @@ -55,6 +55,7 @@ def install_profile(horizon, profile):
@@ -802,7 +804,7 @@ index 3f90bac..749a0a5 100644
      for sym, value, why, src in horizon_trivial.TRIVIAL:   # generated from the Mach host: entries that do nothing or return a constant; a hand-written port of the same symbol wins
          if sym in TABLE: continue
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 009b912..2ac8c23 100644
+index 009b91296..2ac8c23bc 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -54,9 +54,13 @@ def main():
@@ -822,7 +824,7 @@ index 009b912..2ac8c23 100644
      print('result', {k: (hex(v) if isinstance(v, int) else v) for k, v in r.items() if k in ('fault', 'x0', 'step')})
 diff --git a/dm/tools/tests/test_horizon_audio.py b/dm/tools/tests/test_horizon_audio.py
 new file mode 100644
-index 0000000..94d13e8
+index 000000000..94d13e8e6
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_audio.py
 @@ -0,0 +1,160 @@
@@ -988,7 +990,7 @@ index 0000000..94d13e8
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_horizon_fs.py b/dm/tools/tests/test_horizon_fs.py
 new file mode 100644
-index 0000000..d72f989
+index 000000000..d72f98993
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_fs.py
 @@ -0,0 +1,133 @@
@@ -1127,7 +1129,7 @@ index 0000000..d72f989
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_horizon_movie.py b/dm/tools/tests/test_horizon_movie.py
 new file mode 100644
-index 0000000..2975eef
+index 000000000..2975eeff6
 --- /dev/null
 +++ b/dm/tools/tests/test_horizon_movie.py
 @@ -0,0 +1,40 @@

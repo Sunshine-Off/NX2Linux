@@ -9,7 +9,6 @@ Decision recorded in docs/linux/architecture.md. test_linux_no_rewriter.py prove
 Upstream-Status: fork-only
 Reason: Records that the Linux chain does not need the Apple rewriter and tests the deterministic conversion that replaces it
 Issue: Sunshine-Off/NX2Linux#8
-
 ---
  dm/tools/tests/test_linux_no_rewriter.py | 52 ++++++++++++++++++++++++
  docs/linux/architecture.md               |  1 +
@@ -18,7 +17,7 @@ Issue: Sunshine-Off/NX2Linux#8
 
 diff --git a/dm/tools/tests/test_linux_no_rewriter.py b/dm/tools/tests/test_linux_no_rewriter.py
 new file mode 100644
-index 0000000..0426f06
+index 000000000..0426f0671
 --- /dev/null
 +++ b/dm/tools/tests/test_linux_no_rewriter.py
 @@ -0,0 +1,52 @@
@@ -75,7 +74,7 @@ index 0000000..0426f06
 +if __name__ == '__main__':
 +    unittest.main()
 diff --git a/docs/linux/architecture.md b/docs/linux/architecture.md
-index d26b4c1..deb4d46 100644
+index d26b4c1c9..deb4d466b 100644
 --- a/docs/linux/architecture.md
 +++ b/docs/linux/architecture.md
 @@ -42,6 +42,7 @@ These were taken by the team on 2026-11-04.

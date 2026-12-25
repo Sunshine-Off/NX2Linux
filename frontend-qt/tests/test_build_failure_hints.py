@@ -24,10 +24,12 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from nspb_qt import build_failure as bf  # noqa: E402
 from nspb_qt.i18n import Lang  # noqa: E402
-from nspb_qt.localization import TABLE  # noqa: E402
+from nspb_qt.l10n import TABLE  # noqa: E402
 
 FIXTURES = json.loads((ROOT / 'frontend/Tests/Fixtures/build_failures.json').read_text(encoding='utf-8'))
-SWIFT = (ROOT / 'frontend/Sources/NSPortBuilder/BuildFailure.swift').read_text(encoding='utf-8')
+# the table is the classifier's (the app target), the kinds and their override flags are NXCore's
+SWIFT = ''.join((ROOT / 'frontend/Sources' / f).read_text(encoding='utf-8')
+                for f in ('NXCore/BuildFailureClassifier.swift', 'NXCore/BuildFailureKind.swift'))
 
 
 def fixture(pattern_id: str) -> dict:
@@ -59,6 +61,9 @@ class Classifier(unittest.TestCase):
                     finally:
                         locale.setlocale(locale.LC_ALL, old)
                     continue
+                if f['source'] == 'errno45':   # the system's text for ENOTSUP, which renamex_np answers on a volume without RENAME_SWAP
+                    self.assertEqual(os.strerror(errno.ENOTSUP), f['fragment'])
+                    continue
                 if f['source'] == 'codesign':   # Apple's text, from a tool the script runs
                     continue
                 there = f['fragment'] in (ROOT / 'engine' / f['source']).read_text(encoding='utf-8')
@@ -74,7 +79,8 @@ class Classifier(unittest.TestCase):
 
     def test_unknown_output_keeps_todays_behaviour(self):
         for log in ('', 'something odd happened', '[RED] the RomFS image failed',
-                    '[RED] the NSP is damaged: 3 files written as read (--allow-damaged)'):   # the note of a build that went on
+                    '[RED] the NSP is damaged: 3 files written as read (--allow-damaged)',
+                    '[RED] v131072: 3 file(s) whose bytes do not start as their names promise (a .zs file that is not a zstd stream), so the game files are damaged:\n  Tex/a.bntx.zs (216,015 bytes, starts 00000000)\npacked as they are (--allow-damaged)'):   # the note of a build that went on
             self.assertEqual(bf.classify(log), bf.Failure(bf.UNKNOWN), log)
 
     def test_the_game_of_a_32_bit_program_is_named_when_the_message_names_it(self):
@@ -94,6 +100,16 @@ class Classifier(unittest.TestCase):
         flags = dict(re.findall(r'case \.(\w+): return "(--allow-[\w-]+)"', SWIFT))
         self.assertEqual(flags, bf.OVERRIDE_FLAGS)
 
+    def test_other_metal_matches_minimum_strict_and_legacy_wordings_without_matching_note(self):
+        for msg in (
+            "[RED] this Mac's Metal compiler is below the minimum 32023.920 (Xcode 27.0): metal_macosx Apple metal version 32023.883",
+            "[RED] this Mac's Metal compiler is not the recommended tested one (dm/gfx/tools/dmsh_chain.lock): metal_macosx Apple metal version 32023.925",
+            "[RED] this Mac's Metal compiler is not the one the shaders were tested with (dm/gfx/tools/dmsh_chain.lock): metal_macosx Apple metal version 32023.883",
+        ):
+            self.assertEqual(bf.classify(msg).kind, bf.OTHER_METAL, msg)
+        note = "note: built with this Mac's compilers, not the recommended tested one (dmsh_chain.lock): metal_macosx Apple metal version 32023.921"
+        self.assertEqual(bf.classify(note).kind, bf.UNKNOWN)
+
 
 class Rows(unittest.TestCase):
     """The rows of issue #141: what sets each one, and that the text names the action."""
@@ -104,11 +120,71 @@ class Rows(unittest.TestCase):
             self.assertEqual(bf.classify(fixture(pid)['text']).kind, kind, pid)
         self.assertEqual(bf.classify('copying: no such file: x').kind, bf.UNKNOWN)
 
+    def test_the_older_several_games_message_still_classifies(self):   # the stable and experimental engine channels can still serve the text before the pin of cd859c38
+        log = '[RED] more than one game in the folder, keep one game per folder: 0100000000010000, 01006F8002326000'
+        self.assertEqual(bf.classify(log).kind, bf.SEVERAL_GAMES)
+
     def test_details(self):
         self.assertEqual(bf.classify(fixture('disk.low')['text']).detail, fixture('disk.low')['gb'])
         self.assertIsNone(bf.classify(fixture('disk.full')['text']).detail)
         log = 'skipping an empty file: a.nsp\n' + fixture('games.noTitleID')['text'] + '\n'
         self.assertEqual(bf.classify(log).detail, fixture('games.noTitleID')['folder'])
+        stale = bf.classify(fixture('profile.stale')['text'])   # #553: a kept profile that lacks the selected update stops the build
+        self.assertEqual((stale.kind, stale.detail), (bf.STALE_PROFILE, fixture('profile.stale')['folder']))
+
+    def test_offline_pipelines_explain_low_space_and_keep_the_engine_estimate(self):
+        for pid, gb in (('pso.low', '3'), ('pso.merge', '2.5'), ('pso.failed', None)):
+            with self.subTest(pattern=pid):
+                failure = bf.classify(fixture(pid)['text'])
+                self.assertEqual(failure.kind, 'psoDiskFull')
+                self.assertEqual(failure.detail, gb)
+                self.assertIsNone(failure.flag)
+        for code in ('en', 'zh', 'sv', 'de', 'fr', 'it'):
+            for suffix in ('what', 'whatNeeds', 'next'):
+                self.assertTrue(TABLE[f'fail.psoDiskFull.{suffix}'][code], code)
+            self.assertIn('%@', TABLE['fail.psoDiskFull.whatNeeds'][code])
+        self.assertEqual(bf.classify('[RED] pso_offline: metal-tt failed for applegpu_g18p (exit 1): compiler error').kind, bf.UNKNOWN)
+
+    def test_apple_error_9120_and_lookalikes_across_all_languages(self):
+        real_9120 = (
+            "/tmp/shell/project/DmShell.xcodeproj: error: Failed to register bundle identifier: "
+            "The app identifier \"org.nxnative.shell\" cannot be registered to your development team "
+            "because it is not available. (9120) (in target 'DmShell' from project 'DmShell')\n"
+            "/tmp/shell/project/DmShell.xcodeproj: error: No profiles for 'org.nxnative.shell' were found\n"
+        )
+        f = bf.classify(real_9120)
+        self.assertEqual(f.kind, bf.APP_ID_LIMIT)
+        self.assertIsNone(f.detail)
+
+        with_reset = (
+            'Error Domain=DVTPortalServiceErrorDomain Code=9120 '
+            '"Your maximum App ID limit has been reached. You may create up to 10 App IDs every 7 days. '
+            'The oldest App ID expires on 2026-11-18."'
+        )
+        f_reset = bf.classify(with_reset)
+        self.assertEqual(f_reset.kind, bf.APP_ID_LIMIT)
+        self.assertEqual(f_reset.detail, '2026-11-18')
+
+        for lookalike in (
+            '[240/9120] Compiling App ID shader pipeline...',
+            'Communication with Apple failed on port 9120: connection reset',
+            'error: clang frontend command failed with exit code 1 (pid 9120)',
+            'error: Failed to register bundle identifier (91200)',
+            'error: Failed to register bundle identifier: The app identifier "org.nxnative.shell" cannot be registered to your development team because it is not available.',
+            "error: No profiles for 'org.nxnative.shell' were found",
+            'ERROR: This device has reached the maximum number of installed apps using a free developer profile (code -36607).',
+        ):
+            self.assertNotEqual(bf.classify(lookalike).kind, bf.APP_ID_LIMIT, lookalike)
+
+        for lang in Lang.all():
+            for key in ('fail.appIDLimit.what', 'fail.appIDLimit.whatUntil', 'fail.appIDLimit.next'):
+                text = TABLE[key][lang.code]
+                self.assertTrue(text, f'{lang.code}:{key}')
+                self.assertNotIn(';', text, f'{lang.code}:{key}')
+                self.assertNotIn('；', text, f'{lang.code}:{key}')
+                self.assertNotIn('nx2apple', text.lower(), f'{lang.code}:{key}')
+            self.assertIn('%@', TABLE['fail.appIDLimit.whatUntil'][lang.code])
+        self.assertEqual(bf.classify('pso_offline: applegpu_g18p: batch 1/2: ready (compiled)').kind, bf.UNKNOWN)
 
     def test_a_keys_file_that_cannot_be_read_is_known_from_the_file(self):
         log = '[RED] nx_extract exit code 1 (full output: /w/extract.log)'
@@ -121,26 +197,26 @@ class Rows(unittest.TestCase):
                  bf.NO_TITLE_ID: ['Rename the file', '0100XXXXXXXXXXXX', 'exact package', 'iCloud', 'Show folder'],
                  bf.DISK_FULL: ['Free up space', '_build']}
         for kind, ws in words.items():
-            en = TABLE[f'fail.{kind}.next'][1]
+            en = TABLE[f'fail.{kind}.next']['en']
             for w in ws:
                 self.assertIn(w, en, kind)
         for key in ('fail.showFolder', 'fail.keys.button', 'fail.diskFull.whatNeeds'):
             self.assertIn(key, TABLE)
-            self.assertTrue(TABLE[key][2] and TABLE[key][2] != TABLE[key][1], key)   # Swedish present
-            self.assertTrue(TABLE[key][3] and TABLE[key][3] != TABLE[key][1], key)   # German present
+            self.assertTrue(TABLE[key]['sv'] and TABLE[key]['sv'] != TABLE[key]['en'], key)   # Swedish present
+            self.assertTrue(TABLE[key]['de'] and TABLE[key]['de'] != TABLE[key]['en'], key)   # German present
 
     def test_a_missing_zbic_package_is_its_own_row(self):
         log = '[3/9] extract\n' + fixture('zbic.missing')['text'] + '\n'
         self.assertEqual(bf.classify(log).kind, bf.ZBIC)
         self.assertEqual(bf.classify('[RED] the zbic package decoded it').kind, bf.UNKNOWN)
-        self.assertIn('pip install zbic', TABLE['fail.zbic.next'][1])
-        self.assertIn('zbic', TABLE['fail.zbic.button'][1])
+        self.assertIn('pip install zbic', TABLE['fail.zbic.next']['en'])
+        self.assertIn('zbic', TABLE['fail.zbic.button']['en'])
 
     def test_the_python_probe_and_the_venv_install_name_zbic(self):
         pkg = ROOT / 'frontend-qt/nspb_qt'
-        self.assertIn('import lz4, capstone, fontTools, zbic', (pkg / 'platform_util.py').read_text(encoding='utf-8'))
+        self.assertIn('import lz4, capstone, fontTools, zbic, unicorn', (pkg / 'platform_util.py').read_text(encoding='utf-8'))
         model = (pkg / 'model.py').read_text(encoding='utf-8')
-        self.assertIn("pkgs = ['lz4', 'capstone', 'fonttools', 'zbic', 'nsz']", model)
+        self.assertIn("pkgs = ['lz4', 'capstone', 'unicorn', 'fonttools', 'zbic', 'nsz']", model)
         self.assertIn("'zbic', 'backports.zstd', 'nsz'", model)
 
     @unittest.skipIf(importlib.util.find_spec('PySide6') is None, 'PySide6 is not installed')
@@ -148,7 +224,7 @@ class Rows(unittest.TestCase):
         import tempfile
         from nspb_qt.model import Model
         m = Model()
-        m.lang = Lang.EN   # these assertions read English whatever the device language is
+        m.lang = Lang('en')   # these assertions read English whatever the device language is
         with tempfile.TemporaryDirectory() as d:
             m.base_path = str(Path(d, 'game.nsp'))
             self.assertEqual(m.failure_folder(bf.Failure(bf.NO_TITLE_ID, detail='/x')), d)
@@ -158,6 +234,88 @@ class Rows(unittest.TestCase):
         m.base_path = ''
         self.assertEqual(m.failure_folder(bf.Failure(bf.NO_TITLE_ID, detail='/x/y')), '/x/y')
         self.assertIn('40 GB', m.failure_what(bf.Failure(bf.DISK_FULL, detail='40')))
+
+    def test_windows_missing_prereqs_and_no_ios_shaders_across_all_languages(self):
+        vc_log = (
+            "[RED] missing on this PC:\n"
+            "  Visual C++ Redistributable (x64): missing (missing vcruntime140_1.dll, msvcp140.dll in C:\\Windows\\System32 "
+            "— install Microsoft Visual C++ 2015-2022 Redistributable (x64): https://aka.ms/vs/17/release/vc_redist.x64.exe)"
+        )
+        f_vc = bf.classify(vc_log)
+        self.assertEqual(f_vc.kind, bf.WIN_PREREQ)
+        self.assertIn('vcruntime140_1.dll, msvcp140.dll', f_vc.detail or '')
+
+        f_old_metal = bf.classify(
+            "[RED] no iOS shader libraries in D:\\build\\b-0123 — installed Metal Developer Tools for Windows is too old"
+        )
+        self.assertEqual(f_old_metal.kind, bf.WIN_PREREQ)
+        self.assertIn('Metal Developer Tools', f_old_metal.detail or '')
+
+        f_07b = bf.classify('[RED] metal failed: metal.exe exited with 0xC000007B (32-bit/64-bit DLL mismatch)')
+        self.assertEqual(f_07b.kind, bf.WIN_PREREQ)
+        self.assertIn('0xC000007B', f_07b.detail or '')
+
+        f_bare_sh = bf.classify(r'[RED] no iOS shader libraries in D:\build\01006F8002326000_build\shader\ios\b-0123456789ab')
+        self.assertEqual(f_bare_sh.kind, bf.NO_IOS_SHADERS)
+        self.assertIsNone(f_bare_sh.detail)
+
+        f_reason_sh = bf.classify(
+            r'[RED] no iOS shader libraries in D:\build\01006F8002326000_build\shader\ios\b-0123456789ab — all 64 shader compiles failed: unexpected AIR syntax'
+        )
+        self.assertEqual(f_reason_sh.kind, bf.NO_IOS_SHADERS)
+        self.assertIn('all 64 shader compiles failed', f_reason_sh.detail or '')
+
+        for lang in Lang.all():
+            for key in (
+                'dep.vcredist',
+                'dep.vcredist.download',
+                'dep.vcredist.hint',
+                'fail.winPrereq.button',
+                'fail.winPrereq.what',
+                'fail.winPrereq.whatNamed',
+                'fail.winPrereq.next',
+                'fail.noIOSShaders.what',
+                'fail.noIOSShaders.whatDetail',
+                'fail.noIOSShaders.next',
+            ):
+                text = TABLE[key][lang.code]
+                self.assertTrue(text, f'{lang.code}:{key}')
+                self.assertNotIn(';', text, f'{lang.code}:{key}')
+                self.assertNotIn('；', text, f'{lang.code}:{key}')
+                self.assertNotIn('nx2apple', text.lower(), f'{lang.code}:{key}')
+            self.assertIn('%@', TABLE['fail.winPrereq.whatNamed'][lang.code])
+            self.assertIn('%@', TABLE['fail.noIOSShaders.whatDetail'][lang.code])
+
+    def test_split_shader_tables_mismatch_classified_independently_across_all_languages(self):
+        real_log = (
+            "[5/8] shader split\n"
+            "[RED] the split shader tables differ from game profile 01007EF00011E000's:\n"
+            "  shader_facts.tsv: 0 row(s) only in the profile, 2 only in the split\n"
+            "    split: 8e2cc2671cae6020\t{\"fout\":{\"0\":\"uint\"}}\n"
+            "    split: 93aa5e22a8202409\t{\"fout\":{\"0\":\"uint\"}}\n"
+            "Either these game files are not the versions the profile registers, or shader_split.py now reads "
+            "them differently and the profile's tables were not split again "
+            "(the split's tables: D:\\Games\\01007EF00011E000_build\\split\\tables)\n"
+        )
+        f = bf.classify(real_log)
+        self.assertEqual(f.kind, bf.PROFILE_TABLES_MISMATCH)
+        self.assertEqual(f.what_key, 'fail.profileTablesMismatch.what')
+        self.assertEqual(f.next_key, 'fail.profileTablesMismatch.next')
+
+        # Unrelated update-version mismatches must keep classifying as PROFILE_UPDATE_MISMATCH
+        for upd_log in (
+            'FAIL: game profile totk has no build for v131072 (it registers v0 1.0.0, v65536 1.1.0)',
+            '[RED] requested version v720896 is not in the input folder',
+        ):
+            self.assertEqual(bf.classify(upd_log).kind, bf.PROFILE_UPDATE_MISMATCH, upd_log)
+
+        for lang in Lang.all():
+            for key in ('fail.profileTablesMismatch.what', 'fail.profileTablesMismatch.next'):
+                text = TABLE[key][lang.code]
+                self.assertTrue(text, f'{lang.code}:{key}')
+                self.assertNotIn(';', text, f'{lang.code}:{key}')
+                self.assertNotIn('；', text, f'{lang.code}:{key}')
+                self.assertNotIn('nx2apple', text.lower(), f'{lang.code}:{key}')
 
 
 class Override(unittest.TestCase):
@@ -210,7 +368,7 @@ class Strings(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(key, TABLE)
                 row = TABLE[key]
-                zh, en = row[0], row[1]   # the table carries more columns (Swedish, German)
+                zh, en = row['zh'], row['en']   # the table carries more columns (Swedish, German)
                 self.assertTrue(zh and en)
                 for text in (zh, en):
                     self.assertNotIn(';', text)
@@ -219,13 +377,13 @@ class Strings(unittest.TestCase):
 
     def test_the_risk_text_states_the_risk_and_that_it_is_one_build(self):
         for kind in bf.OVERRIDE_FLAGS:
-            en = TABLE[f'fail.{kind}.risk'][1]
+            en = TABLE[f'fail.{kind}.risk']['en']
             self.assertIn('untested', en)
             self.assertIn('one build', en)
 
     def test_the_hints_say_what_the_task_asks(self):
-        self.assertIn('Xcode 27.1 (macOS 26.6 or later)', TABLE['fail.otherMetal.next'][1])
-        self.assertIn("32-bit and can't run on Apple silicon", TABLE['fail.a32Program.what'][1])
+        self.assertIn('Xcode 27.2 (macOS 26.6 or later)', TABLE['fail.otherMetal.next']['en'])
+        self.assertIn("32-bit and can't run on Apple silicon", TABLE['fail.a32Program.what']['en'])
 
 
 try:
@@ -245,7 +403,7 @@ class Window(unittest.TestCase):
         from nspb_qt.model import Model
         from nspb_qt.ui import MainWindow
         m = Model()
-        m.lang = Lang.EN   # these assertions read English whatever the device language is
+        m.lang = Lang('en')   # these assertions read English whatever the device language is
         w = MainWindow(m)
         # A window left alive is destroyed by PySide after the QApplication at interpreter exit,
         # which segfaults. Delete it (and the model) while the app is still there.
@@ -288,6 +446,19 @@ class Window(unittest.TestCase):
             build.assert_called_once()
             self.assertIn('untested', ask.call_args.args[2])
             self.assertEqual(m.override.take(), '--allow-damaged')
+
+    def test_win_prereq_card_shows_named_component_and_opens_settings(self):
+        m, w = self._window(
+            bf.Failure(bf.WIN_PREREQ, detail='Microsoft Visual C++ 2015-2022 Redistributable (x64) (vcruntime140_1.dll)')
+        )
+        self.assertFalse(w.failure_box.isHidden())
+        self.assertFalse(w.failure_fix_btn.isHidden())
+        self.assertEqual(w.failure_fix_btn.text(), m.t('fail.winPrereq.button'))
+        self.assertIn('vcruntime140_1.dll', w.failure_what.text())
+        self.assertTrue(w.failure_anyway_btn.isHidden())
+        with mock.patch.object(w, '_switch_page') as switch:
+            w._fix_failure()
+            switch.assert_called_once_with('settings')
 
 
 if __name__ == '__main__':

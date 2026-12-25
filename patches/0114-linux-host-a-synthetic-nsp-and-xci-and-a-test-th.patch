@@ -9,7 +9,6 @@ nsp_fixture.py writes a package of random bytes with fake keys: PFS0 or HFS0 con
 Upstream-Status: fork-only
 Reason: A package fixture made of random bytes and fake keys, and the extraction test the phase 1 exit criteria ask for
 Issue: Sunshine-Off/NX2Linux#7
-
 ---
  dm/tools/tests/nsp_fixture.py     | 275 ++++++++++++++++++++++++++++++
  dm/tools/tests/test_nx_extract.py | 144 ++++++++++++++++
@@ -19,7 +18,7 @@ Issue: Sunshine-Off/NX2Linux#7
 
 diff --git a/dm/tools/tests/nsp_fixture.py b/dm/tools/tests/nsp_fixture.py
 new file mode 100644
-index 0000000..ccd6786
+index 000000000..ccd678690
 --- /dev/null
 +++ b/dm/tools/tests/nsp_fixture.py
 @@ -0,0 +1,275 @@
@@ -300,7 +299,7 @@ index 0000000..ccd6786
 +    return pkg
 diff --git a/dm/tools/tests/test_nx_extract.py b/dm/tools/tests/test_nx_extract.py
 new file mode 100644
-index 0000000..ac4f4f2
+index 000000000..ac4f4f232
 --- /dev/null
 +++ b/dm/tools/tests/test_nx_extract.py
 @@ -0,0 +1,144 @@

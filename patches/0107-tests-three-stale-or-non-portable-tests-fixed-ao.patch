@@ -18,7 +18,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: Linux test suite: stale tests fixed, Apple-only tests skipped off macOS
 Issue: Sunshine-Off/NX2Linux#4
-
 ---
  dm/tools/tests/test_aot_tailcall.py     |  6 +++++-
  dm/tools/tests/test_horizon_services.py | 25 ++++++++++++++++++++++---
@@ -26,7 +25,7 @@ Issue: Sunshine-Off/NX2Linux#4
  3 files changed, 32 insertions(+), 6 deletions(-)
 
 diff --git a/dm/tools/tests/test_aot_tailcall.py b/dm/tools/tests/test_aot_tailcall.py
-index 38f5c0b..d198de6 100644
+index 38f5c0b5a..d198de6a2 100644
 --- a/dm/tools/tests/test_aot_tailcall.py
 +++ b/dm/tools/tests/test_aot_tailcall.py
 @@ -70,9 +70,13 @@ class Traps(unittest.TestCase):
@@ -45,7 +44,7 @@ index 38f5c0b..d198de6 100644
  if __name__ == '__main__':
      unittest.main()
 diff --git a/dm/tools/tests/test_horizon_services.py b/dm/tools/tests/test_horizon_services.py
-index 5d17bf4..541e833 100644
+index 5d17bf435..541e833a0 100644
 --- a/dm/tools/tests/test_horizon_services.py
 +++ b/dm/tools/tests/test_horizon_services.py
 @@ -183,14 +183,33 @@ class Audio(unittest.TestCase):
@@ -86,10 +85,10 @@ index 5d17bf4..541e833 100644
  class Time(unittest.TestCase):
      def test_the_user_clock_and_the_calendar_follow_the_host(self):
 diff --git a/dm/tools/tests/test_romfs_image.py b/dm/tools/tests/test_romfs_image.py
-index d7a812e..8478ba2 100644
+index 6d2adc977..fd2403730 100644
 --- a/dm/tools/tests/test_romfs_image.py
 +++ b/dm/tools/tests/test_romfs_image.py
-@@ -24,8 +24,11 @@ class Images(unittest.TestCase):
+@@ -30,8 +30,11 @@ class Images(unittest.TestCase):
          root = Path(cls.tools.name)
          source = root / 'validate.c'
          source.write_text('#include "romfs_image.h"\nint main(int argc, char **argv) {\n'

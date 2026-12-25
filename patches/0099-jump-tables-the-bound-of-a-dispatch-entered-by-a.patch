@@ -17,7 +17,7 @@ Issue: none yet (NX2Linux, branch swann/jalon-s7bis-xc2)
  2 files changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/dm/tools/jump_tables.py b/dm/tools/jump_tables.py
-index 259ee79..3f4c3f9 100644
+index 259ee79f8..3f4c3f92a 100644
 --- a/dm/tools/jump_tables.py
 +++ b/dm/tools/jump_tables.py
 @@ -83,12 +83,12 @@ def _resolve(img, ins, i, start, end):
@@ -60,7 +60,7 @@ index 259ee79..3f4c3f9 100644
      while k < (n or CAP):
          at = taddr + k * width
 diff --git a/dm/tools/tests/test_jump_tables.py b/dm/tools/tests/test_jump_tables.py
-index 4ea48f1..2ce7361 100644
+index 4ea48f198..2ce736164 100644
 --- a/dm/tools/tests/test_jump_tables.py
 +++ b/dm/tools/tests/test_jump_tables.py
 @@ -21,6 +21,7 @@ ADD_LSL2 = lambda d, n, m: 0x8B000000 | (m << 16) | (2 << 10) | (n << 5) | d   #

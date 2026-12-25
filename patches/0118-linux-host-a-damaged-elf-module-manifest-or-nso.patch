@@ -21,7 +21,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: fork-only
 Reason: A damaged module, manifest or NSO stops the loader with one named ModuleError instead of a traceback or a process exit
 Issue: Sunshine-Off/NX2Linux#13
-
 ---
  dm/tools/elf_module.py                   |  26 +-
  dm/tools/tests/test_elf_module_errors.py | 308 +++++++++++++++++++++++
@@ -29,7 +28,7 @@ Issue: Sunshine-Off/NX2Linux#13
  create mode 100644 dm/tools/tests/test_elf_module_errors.py
 
 diff --git a/dm/tools/elf_module.py b/dm/tools/elf_module.py
-index cc3b014..b8c6c8c 100644
+index cc3b014fa..938c84323 100644
 --- a/dm/tools/elf_module.py
 +++ b/dm/tools/elf_module.py
 @@ -25,6 +25,8 @@ DT = {2: 'PLTRELSZ', 5: 'STRTAB', 6: 'SYMTAB', 7: 'RELA', 8: 'RELASZ', 9: 'RELAE
@@ -120,7 +119,7 @@ index cc3b014..b8c6c8c 100644
      except OSError as e: raise ModuleError(f'{path}: {e}') from None
 diff --git a/dm/tools/tests/test_elf_module_errors.py b/dm/tools/tests/test_elf_module_errors.py
 new file mode 100644
-index 0000000..b5a0ea2
+index 000000000..b5a0ea2d4
 --- /dev/null
 +++ b/dm/tools/tests/test_elf_module_errors.py
 @@ -0,0 +1,308 @@

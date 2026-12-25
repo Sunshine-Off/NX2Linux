@@ -5,6 +5,9 @@ Subject: [PATCH] GPU path: line loops, quad strips and polygons; a control
  shader for patches without one; texture-to-buffer copies; primitive restart,
  rasterizer discard, depth clamp, line width; finalized textures stay
  samplable; coverage report; framediff
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 nvn_gpu: stand-in textures and ignored state are counted by reason and listed as cases; learn_type retranslates a shader with the texture type the game binds when the translator takes it from the table; texture-to-buffer copy reads the region back; copies between formats of the same texel size are raw copies.
 nvn_spirv: passthrough_tcs makes the control shader the hardware has when a program has none. framediff.py compares frames with references.
@@ -14,7 +17,6 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Upstream-Status: pending
 Reason: NX2Linux milestone D: every draw the GPU path skipped or made with a stand-in is counted by reason; the primitives, tessellation without a control shader, texture-to-buffer copies and draw state the game sets are done
 Issue: none yet (NX2Linux, branch Téo/jalon-d-graphique)
-
 ---
  dm/tools/framediff.py              |  91 +++++++++++++
  dm/tools/horizon_gpu.py            |  13 +-
@@ -31,7 +33,7 @@ Issue: none yet (NX2Linux, branch Téo/jalon-d-graphique)
 
 diff --git a/dm/tools/framediff.py b/dm/tools/framediff.py
 new file mode 100644
-index 0000000..18ffed4
+index 000000000..18ffed4a0
 --- /dev/null
 +++ b/dm/tools/framediff.py
 @@ -0,0 +1,91 @@
@@ -127,7 +129,7 @@ index 0000000..18ffed4
 +
 +if __name__ == '__main__': sys.exit(main())
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index 5733397..082264b 100644
+index 573339791..082264b19 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
 @@ -44,14 +44,14 @@ class Target(C.Structure):
@@ -170,7 +172,7 @@ index 5733397..082264b 100644
          """rgba as floats, or bits: 16 bytes copied as they are (the integer clears of integer formats)"""
          v = (C.c_float * 4).from_buffer_copy(bits) if bits is not None else (C.c_float * 4)(*rgba)
 diff --git a/dm/tools/horizon_nvn.py b/dm/tools/horizon_nvn.py
-index 40d2538..df01db2 100644
+index 40d25385a..df01db2d9 100644
 --- a/dm/tools/horizon_nvn.py
 +++ b/dm/tools/horizon_nvn.py
 @@ -34,6 +34,7 @@ class Nvn:
@@ -210,7 +212,7 @@ index 40d2538..df01db2 100644
  def _(n, r): rec(n, r, 'misc', {'patch_size': r[1] & M32})
  @nvn('nvnCommandBufferSetRasterizerDiscard')
 diff --git a/dm/tools/horizon_run.py b/dm/tools/horizon_run.py
-index 7c45beb..009b912 100644
+index 7c45bebfb..009b91296 100644
 --- a/dm/tools/horizon_run.py
 +++ b/dm/tools/horizon_run.py
 @@ -48,6 +48,7 @@ def main():
@@ -222,7 +224,7 @@ index 7c45beb..009b912 100644
          if hasattr(hz, 'nvn'): print('NVN calls (most frequent):', sorted(hz.nvn.all_calls().items(), key=lambda kv: -kv[1])[:30])
          if hasattr(hz, 'nvn'): print('NVN queue/window/recording calls:', {k: v for k, v in hz.nvn.all_calls().items() if any(x in k for x in ('Queue', 'Window', 'Recording', 'Commands', 'Sync'))})
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index 358269e..54acfc7 100644
+index 358269e31..54acfc7d5 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -3,7 +3,7 @@ textures are read from the game's memory (block-linear, deswizzled by the GPU li
@@ -612,7 +614,7 @@ index 358269e..54acfc7 100644
      CS_UBO_BASE = 0x210                                                # a compute shader reads its uniform buffers through addresses in c0 at 0x210 + 0x10 r
  
 diff --git a/dm/tools/nvn_replay.py b/dm/tools/nvn_replay.py
-index d08f4ce..3b923da 100644
+index d08f4ce03..3b923da57 100644
 --- a/dm/tools/nvn_replay.py
 +++ b/dm/tools/nvn_replay.py
 @@ -13,10 +13,10 @@ import nvn_state
@@ -649,7 +651,7 @@ index d08f4ce..3b923da 100644
          except Exception as e: self.nvn.hz.log(f'[nvn] replay: texture callback failed: {type(e).__name__}: {e}'); return 1
  
 diff --git a/dm/tools/nvn_spirv.py b/dm/tools/nvn_spirv.py
-index 7e4eea5..20acf1c 100644
+index 7e4eea5a2..20acf1c47 100644
 --- a/dm/tools/nvn_spirv.py
 +++ b/dm/tools/nvn_spirv.py
 @@ -103,12 +103,17 @@ def translate(shaders):
@@ -771,7 +773,7 @@ index 7e4eea5..20acf1c 100644
 +    return struct.pack(f'<{5 + len(flat)}I', 0x07230203, 0x00010300, 0, nid[0] + 1, 0, *flat)
 diff --git a/dm/tools/tests/test_framediff.py b/dm/tools/tests/test_framediff.py
 new file mode 100644
-index 0000000..79a3ca3
+index 000000000..79a3ca329
 --- /dev/null
 +++ b/dm/tools/tests/test_framediff.py
 @@ -0,0 +1,48 @@
@@ -824,7 +826,7 @@ index 0000000..79a3ca3
 +
 +if __name__ == '__main__': unittest.main()
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index 49be01d..7b0791d 100644
+index 49be01d2b..7b0791d0b 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -86,6 +86,30 @@ R8G8B8A8_UNORM, TRIANGLE_LIST = 37, 3
