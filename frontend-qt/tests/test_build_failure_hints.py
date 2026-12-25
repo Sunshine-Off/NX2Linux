@@ -36,6 +36,16 @@ def fixture(pattern_id: str) -> dict:
     return next(f for f in FIXTURES if f['id'] == pattern_id)
 
 
+def c_strerror(code: int) -> str:
+    """os.strerror in the C locale: the fixtures hold that text, and a French or German libc says it otherwise."""
+    old = locale.setlocale(locale.LC_ALL)
+    try:
+        locale.setlocale(locale.LC_ALL, 'C')
+        return os.strerror(code)
+    finally:
+        locale.setlocale(locale.LC_ALL, old)
+
+
 class Classifier(unittest.TestCase):
     def test_every_pattern_has_its_real_message_and_matches_it(self):
         for pid, kind, pattern in bf.TABLE:
@@ -54,15 +64,10 @@ class Classifier(unittest.TestCase):
         for f in FIXTURES:
             with self.subTest(pattern=f['id']):
                 if f['source'] == 'errno':   # the system's own text, not the script's
-                    old = locale.setlocale(locale.LC_ALL)   # the fragment is the C locale's text: a French or German libc says it otherwise
-                    try:
-                        locale.setlocale(locale.LC_ALL, 'C')
-                        self.assertEqual(os.strerror(errno.ENOSPC), f['fragment'])
-                    finally:
-                        locale.setlocale(locale.LC_ALL, old)
+                    self.assertEqual(c_strerror(errno.ENOSPC), f['fragment'])
                     continue
                 if f['source'] == 'errno45':   # the system's text for ENOTSUP, which renamex_np answers on a volume without RENAME_SWAP
-                    self.assertEqual(os.strerror(errno.ENOTSUP), f['fragment'])
+                    self.assertEqual(c_strerror(errno.ENOTSUP), f['fragment'])
                     continue
                 if f['source'] == 'codesign':   # Apple's text, from a tool the script runs
                     continue
