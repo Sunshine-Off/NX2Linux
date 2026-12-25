@@ -5,7 +5,7 @@ Subject: [PATCH] linux/host: a colour state's logic operation is applied
 
 nvnColorStateSetLogicOp was recorded and never used, so every draw replaced what the target held. Xenoblade Chronicles 2 builds a list of light probes for each pixel with the operation OR, in a 640x360 target of two 32-bit integers: each probe adds its index and every other fragment adds 0. Without OR the last fragment replaced the list, and the indirect light of the first town was wrong.
 
-The operation goes to the pipeline from both replays, the one in C and the one in Python. COPY, the default, stays a plain draw. A field of the draw changes its meaning, which the number of the interface, 4, stands for too.
+The operation goes to the pipeline from both replays, the one in C and the one in Python. COPY, the default, stays a plain draw. Where the device has no logic operations the draw is made without it and the report of the run counts it. A field of the draw changes its meaning and the library says whether it applies it, so the number of the interface goes to 5.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
@@ -13,16 +13,27 @@ Upstream-Status: fork-only
 Reason: The NVN replay of the Linux host, which exists only in this fork
 Issue: none (found in a run of Xenoblade Chronicles 2 on Linux)
 ---
- dm/tools/horizon_gpu.py            |  2 +-
- dm/tools/nvn_gpu.py                |  3 +++
+ dm/tools/horizon_gpu.py            |  9 +++++++--
+ dm/tools/nvn_gpu.py                |  4 ++++
+ dm/tools/nvn_replay.py             |  2 +-
  dm/tools/tests/test_horizon_gpu.py | 18 ++++++++++++++++++
- dm/tools/tests/test_nvn_rec.py     | 18 ++++++++++++++++++
- 4 files changed, 40 insertions(+), 1 deletion(-)
+ dm/tools/tests/test_nvn_rec.py     | 21 +++++++++++++++++++++
+ dm/tools/tests/test_nvn_replay.py  | 26 ++++++++++++++++++++++++++
+ 6 files changed, 77 insertions(+), 3 deletions(-)
 
 diff --git a/dm/tools/horizon_gpu.py b/dm/tools/horizon_gpu.py
-index 7d7e960d..8be0875d 100644
+index 7d7e960d..f306f15e 100644
 --- a/dm/tools/horizon_gpu.py
 +++ b/dm/tools/horizon_gpu.py
+@@ -5,7 +5,7 @@ import os
+ import shlex
+ from pathlib import Path
+ 
+-ABI = 4   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
++ABI = 5   # nx2gpu_abi() in linux/host/gpu.c: the functions and structures below, and what they mean
+ MAX_TARGETS = 8
+ EVENTS = {1: 'quit', 2: 'resize', 3: 'key_down', 4: 'key_up', 5: 'pad_added', 6: 'pad_removed', 7: 'pad_down', 8: 'pad_up', 9: 'pad_axis'}   # as horizon_display.EVENTS
+ 
 @@ -51,7 +51,7 @@ class Draw(C.Structure):
                  ('blend', Blend * MAX_TARGETS),
                  ('cull', C.c_uint32), ('front_face', C.c_uint32), ('polygon_mode', C.c_uint32), ('depth_test', C.c_uint32), ('depth_write', C.c_uint32), ('depth_func', C.c_uint32),
@@ -32,8 +43,20 @@ index 7d7e960d..8be0875d 100644
                  ('stencil_front', C.c_uint32 * 4), ('stencil_back', C.c_uint32 * 4), ('stencil_masks', C.c_uint32 * 6),
                  ('blend_color', C.c_float * 4), ('depth_bias', C.c_float * 3), ('line_width', C.c_float),
                  ('viewport', C.c_float * 4), ('depth_range', C.c_float * 2), ('scissor', C.c_int32 * 4),
+@@ -119,6 +119,11 @@ class Gpu:
+     @property
+     def name(self): return self.lib.nx2gpu_name().decode()
+ 
++    @property
++    def logic_ops(self):
++        """Whether the device applies the logic operation of a draw (Draw.logic_op)"""
++        return bool(self.lib.nx2gpu_logic_ops())
++
+     def _check(self, r, what):
+         if r: raise GpuError(f'{what}: {self.lib.nx2gpu_error().decode()}')
+ 
 diff --git a/dm/tools/nvn_gpu.py b/dm/tools/nvn_gpu.py
-index 36ca0821..ad675f7c 100644
+index 36ca0821..d9d2cda4 100644
 --- a/dm/tools/nvn_gpu.py
 +++ b/dm/tools/nvn_gpu.py
 @@ -9,6 +9,7 @@ from array import array
@@ -44,17 +67,31 @@ index 36ca0821..ad675f7c 100644
  
  # NVN format -> VkFormat (color). Same enum values as engine/dm/gfx/tex/nvn_fmt_mtl.c's table indexes
  VK = dict(R8_UNORM=9, R8_SNORM=10, R8_UINT=13, R8_SINT=14, RG8_UNORM=16, RG8_SNORM=17, RG8_UINT=20, RG8_SINT=21, RGB8_UNORM=23, RGB8_SNORM=24, RGB8_UINT=27, RGB8_SINT=28,
-@@ -595,6 +596,8 @@ class GpuBackend:
+@@ -595,6 +596,9 @@ class GpuBackend:
          # fixed-function state
          st = state.get('states', {})
          color, chmask, poly, ds = st.get('color', {}), st.get('chmask', {}), st.get('polygon', {}), st.get('depth_stencil', {})
 +        lop = color.get('logic_op', nvn_state.LOGIC_OP_COPY)
 +        d.logic_op = lop + 1 if lop != nvn_state.LOGIC_OP_COPY else 0   # the bits written are combined with the target's in place of blending
++        if d.logic_op and not gpu.logic_ops: self.count('state not applied: logic operation')
          for i in range(len(rts)):
              b = state.get('blends', {}).get(i)
              en = color.get('blend_en', 0) >> i & 1
+diff --git a/dm/tools/nvn_replay.py b/dm/tools/nvn_replay.py
+index 41e759de..74b8ca4a 100644
+--- a/dm/tools/nvn_replay.py
++++ b/dm/tools/nvn_replay.py
+@@ -16,7 +16,7 @@ KIND = {'vs': 0, 'ps': 1, 'gs': 2, 'tcs': 3, 'tes': 4}
+ MISC_BLEND_COLOR, MISC_DEPTH_RANGE, MISC_ALPHA_REF, MISC_POLY_OFFSET, MISC_PATCH_SIZE, MISC_LINE_WIDTH, MISC_DEPTH_CLAMP, MISC_RESTART, MISC_DISCARD, MISC_POINT_SIZE = range(1, 11)   # the tessellation levels stay in Python's state: the draws that need them are Python's
+ # the skip reasons the C code finds, in the order of its enum (nvnreplay.inc SK_*)
+ SKIPS = ('no program', 'targets', 'no target', 'vertex stream not bound', 'vertex format', 'unreadable buffer', 'index buffer', 'primitive', 'patches without tessellation shaders',
+-         'tessellation control without an evaluation shader', 'too many buffers', 'alpha test: no variant', 'texture slot', 'program skipped', 'image skipped', 'texture skipped', 'empty draw', 'state not applied: point size of a point draw')
++         'tessellation control without an evaluation shader', 'too many buffers', 'alpha test: no variant', 'texture slot', 'program skipped', 'image skipped', 'texture skipped', 'empty draw', 'state not applied: point size of a point draw', 'state not applied: logic operation')
+ STAT_NAMES = ('draws', 'lib_errors', 'write_backs', 'prog_callbacks', 'image_callbacks', 'texture_callbacks', 'fallbacks')
+ 
+ 
 diff --git a/dm/tools/tests/test_horizon_gpu.py b/dm/tools/tests/test_horizon_gpu.py
-index b091adc4..28c0ff8b 100644
+index b091adc4..e61f8319 100644
 --- a/dm/tools/tests/test_horizon_gpu.py
 +++ b/dm/tools/tests/test_horizon_gpu.py
 @@ -590,6 +590,24 @@ class Gpu(unittest.TestCase):
@@ -62,7 +99,7 @@ index b091adc4..28c0ff8b 100644
          self.assertEqual(struct.unpack('<Q', hz.rd(0x5000, 8))[0], SEEN)
  
 +    def test_a_logic_operation_combines_the_bits_written_with_the_bits_of_the_target(self):
-+        g = self.gpu
++        g = self.gpu; self.assertTrue(g.logic_ops)
 +        frag = '#version 450\nlayout(location=0) in vec4 v;\nlayout(location=0) out vec4 o;\nlayout(binding=1) uniform U { vec4 bits; } u;\nvoid main() { o = u.bits; }\n'   # a float output into an integer target, as the shader translator writes it: the bits go through
 +        ps = g.shader(spirv(frag, 'frag'))
 +        def write(image, words, op):
@@ -83,10 +120,10 @@ index b091adc4..28c0ff8b 100644
          g = self.gpu
          tex = g.image(2, 2, R8G8B8A8_UNORM)
 diff --git a/dm/tools/tests/test_nvn_rec.py b/dm/tools/tests/test_nvn_rec.py
-index 8992b775..85997069 100644
+index 8992b775..37f41211 100644
 --- a/dm/tools/tests/test_nvn_rec.py
 +++ b/dm/tools/tests/test_nvn_rec.py
-@@ -135,5 +135,23 @@ class Native(unittest.TestCase):
+@@ -135,5 +135,26 @@ class Native(unittest.TestCase):
          self.assertEqual(state['states']['chmask']['mask'], 0xFFFFFF0F)
          self.assertEqual(state['viewport'][0], (1.0, 2.0, 640.0, 360.0)); self.assertEqual(state['scissor'][0], (0, 0, 640, 360))
  
@@ -94,9 +131,10 @@ index 8992b775..85997069 100644
 +        import nvn_replay, nvn_spirv
 +        code = bytearray(0x100); code[:4] = nvn_spirv.SPH_MAGIC; struct.pack_into('<I', code, 0x30, 1 << 10)   # a vertex shader's header
 +        nvn = types.SimpleNamespace(o={}, stats={'presents': 0}, device=0, apply_state=hn.Nvn.apply_state, hz=FakeHz(self.mem_c), program_stages=lambda ptr: [{'key': 'k'}], shader_bytes={'k': (bytes(0x880), bytes(code))})
-+        backend = types.SimpleNamespace(shader_of=lambda key: (1, 'vs', {'cbufs': [], 'sbufs': [], 'textures': [], 'images': []}), skip=self.fail,
++        backend = types.SimpleNamespace(shader_of=lambda key: (1, 'vs', {'cbufs': [], 'sbufs': [], 'textures': [], 'images': []}), skip=self.fail, stats={'draws': 0, 'skipped': {}},
 +                                        image_of=lambda ptr, target: {'id': 5, 'w': 64, 'h': 64, 'depth': False, 'kind': 0, 'layers': 1})
-+        rp = nvn_replay.CReplay(nvn, backend, self.rec); rp.begin()
++        nvn.gpu_errors, nvn.draw_by_prim, nvn.stats['draws'] = 0, {}, 0
++        rp = nvn_replay.CReplay(nvn, backend, self.rec); rp.pull_stats(); rp.begin()   # the library counts for the process: what was before this test is taken first
 +        rp.apply_python(('program', 0x1000, 0x1F)); rp.apply_python(('targets', [0x5000], 0, [None], None))
 +        seen = []; hook = nvn_replay.HOOK(lambda d: seen.append(horizon_gpu.Draw.from_address(d).logic_op))
 +        self.rec.lib.nx2rep_hook(C.cast(hook, C.c_void_p).value)
@@ -107,6 +145,66 @@ index 8992b775..85997069 100644
 +                rp.run(self.rec.take(CB)[0][1], {})
 +        finally: self.rec.lib.nx2rep_hook(None); self.rec.chunks = False
 +        self.assertEqual(seen, [0, 8, 1, 0])   # the operation + 1, 0 for COPY
++        backend.stats['skipped'].clear(); rp.pull_stats()
++        self.assertEqual(backend.stats['skipped'].get('state not applied: logic operation', 0), 0 if self.rec.lib.nx2gpu_logic_ops() else 2)   # no device is open here, or one that may have them
 +
  
  if __name__ == '__main__': unittest.main()
+diff --git a/dm/tools/tests/test_nvn_replay.py b/dm/tools/tests/test_nvn_replay.py
+index 42abbe9e..aa8fe4eb 100644
+--- a/dm/tools/tests/test_nvn_replay.py
++++ b/dm/tools/tests/test_nvn_replay.py
+@@ -12,6 +12,8 @@ import horizon_nvn as hn
+ import nvn_gpu
+ import nvn_rec
+ import nvn_replay
++import nvn_spirv
++import nvn_state
+ 
+ ROOT = Path(__file__).resolve().parents[4]   # the repository, when the engine is in its engine/ folder
+ RGBA8 = 0x25   # NVN_FORMAT_RGBA8
+@@ -36,6 +38,7 @@ class FakeHz:
+ 
+ class FakeGpu:
+     """The library's images, by name and size only: refuses when `why` is set. during: called once inside image(), where the real call lets the other threads run"""
++    logic_ops = True
+     def __init__(self): self.asked, self.size, self.freed, self.why, self.during, self.uploads, self.counter = 0, {}, [], None, None, [], []
+     def image(self, w, h, fmt, depth=1, layers=1, levels=1, kind=0):
+         self.asked += 1
+@@ -223,6 +226,20 @@ class Callbacks(unittest.TestCase):
+         for at in (0x300, 0x400): b.draw({}, dict(kind='arrays_indirect', prim=4, indirect=at))   # one that draws, with no program for it, and a record that is not there
+         self.assertEqual((self.gpu.counter, b.stats['skipped']), (['lost'] * 2, {'empty draw': 4, 'no program': 1, 'indirect record unreadable': 1}))
+ 
++    def test_a_draw_carries_the_logic_operation_of_its_colour_state(self):
++        """The replay in Python. Without the feature the draw is made as before, and the report of the run counts it"""
++        b, n = self.game.b, self.game.n; self.game.texture(TARGET, 64, 32)
++        code = bytearray(0x100); code[:4] = nvn_spirv.SPH_MAGIC; struct.pack_into('<I', code, 0x30, 1 << 10)   # a vertex shader's header
++        n.program_stages = lambda ptr: [{'key': 'k'}]; n.shader_bytes = {'k': (bytes(0x880), bytes(code))}
++        b.shader_of = lambda key: (1, 'vs', {'cbufs': [], 'sbufs': [], 'textures': [], 'images': []})
++        seen = []; self.gpu.draw = lambda d: seen.append(d.logic_op)
++        for self.gpu.logic_ops in (True, False):
++            for op in (None, 7, 0, nvn_state.LOGIC_OP_COPY):   # nothing bound, OR, CLEAR, COPY
++                state = {'rt': [TARGET], 'program': (PROGRAM, 0x1F)}
++                if op is not None: hn.Nvn.apply_state(state, ('bind_state', 'color', dict(nvn_state.COLOR.default(), logic_op=op)))
++                b.draw(state, dict(kind='arrays', prim=4, first=0, count=3))
++            self.assertEqual((seen, b.stats['skipped']), ([0, 8, 1, 0], {} if self.gpu.logic_ops else {'state not applied: logic operation': 2})); seen.clear()   # the operation + 1, 0 for COPY
++
+     def test_what_a_shader_should_have_written_is_known_to_be_missing(self):
+         """A dispatch that is left out may be the one that writes the records of the indirect draws after it: then an empty record says nothing"""
+         b = self.game.b
+@@ -341,6 +358,15 @@ class Draws(unittest.TestCase):
+ 
+     def gpu_clear(self, im): self.gpu.clear_color(im['id'], (1, 0, 0, 1))
+ 
++    def test_the_logic_operation_reaches_the_target_or_is_counted(self):
++        self.game.texture(TARGET, 16, 8); draw = nvn_replay.record(nvn_rec.OP_DRAW, 0, 4, 0, 3, 0, 0, 0, 0, 1)
++        self.cr.pull_stats(); self.b.stats['skipped'].clear()   # what earlier tests made C count
++        for op in (nvn_state.LOGIC_OP_COPY, 7):   # COPY, OR: green in place of the target's red, or with it
++            self.gpu_clear(self.b.image_of(TARGET, target=True))
++            self.game.n.run_submit([[('targets', [TARGET], 0, [], None), ('program', PROGRAM, 0x1F), ('bind_state', 'color', dict(nvn_state.COLOR.default(), logic_op=op)), ('cstream', draw)]])
++            self.assertEqual(self.pixels(TARGET), {(255 if op == 7 and self.gpu.logic_ops else 0, 255, 0, 255)})
++            self.cr.pull_stats(); self.assertEqual(self.b.stats['skipped'], {'state not applied: logic operation': 1} if op == 7 and not self.gpu.logic_ops else {})
++
+     def test_draws_go_to_the_texture_that_is_at_the_address_now_when_the_first_image_was_freed(self):
+         first = self.again(None)
+         with self.assertRaisesRegex(hg.GpuError, 'freed'): self.gpu.read(first['id'], 4)

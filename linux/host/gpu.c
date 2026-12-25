@@ -64,7 +64,7 @@ static struct {
 
 /* The number of the interface, for horizon_gpu.py (ABI) to check before it opens the device. Raise both when a function or a structure of this library (gpu.c, nvnrec.c, nvnreplay.inc) changes, or what one
  * of them means: a library built before a pull must not go on under the new Python */
-int nx2gpu_abi(void) { return 4; }
+int nx2gpu_abi(void) { return 5; }
 
 /* The samples-passed counter of the queue (nvnCommandBufferResetCounter and ReportCounter with NVN_COUNTER_TYPE_SAMPLES_PASSED): a total that runs from a reset to the reports after it, over as many
  * passes and submissions as the game puts between them. Occlusion queries count the draws. A query opens and closes inside one render pass, so a reset or a report leaves the pass open and costs no
@@ -85,6 +85,7 @@ static struct {
 
 const char *nx2gpu_error(void) { return G.err; }
 const char *nx2gpu_name(void) { return G.name; }
+int nx2gpu_logic_ops(void) { return G.logic_ops; }   /* whether the logic operation of a draw is applied: a device may have none */
 static int fail(const char *what, VkResult r) { snprintf(G.err, sizeof G.err, "%s: VkResult %d", what, (int)r); return -1; }
 #define VK(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) return fail(#call, r_); } while (0)
 #define VK0(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) { fail(#call, r_); return 0; } } while (0)

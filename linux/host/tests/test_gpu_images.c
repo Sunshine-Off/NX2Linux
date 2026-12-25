@@ -28,6 +28,7 @@ int nx2gpu_draw(const Nx2Draw *d);
 int nx2gpu_dispatch(Nx2Dispatch *d);
 int nx2gpu_present(uint32_t id);
 uint32_t nx2gpu_samplers(void);
+int nx2gpu_logic_ops(void);
 void nx2gpu_stats(uint64_t *out);
 
 /* what the replay asks for a program and for a render target (nvnreplay.inc) */
@@ -38,6 +39,7 @@ void nx2rep_callbacks(int (*)(uint64_t, ProgInfo *), int (*)(uint64_t, uint32_t 
 void nx2rep_begin(void);
 void nx2rep_epoch(int which);
 int nx2rep_run(const uint8_t *buf, uint32_t len, uint32_t *stop);
+void nx2rep_stats(uint64_t *out);
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s (last error: %s)\n", __FILE__, __LINE__, #c, nx2gpu_error()); failures++; } } while (0)
@@ -58,6 +60,7 @@ VkResult vkAllocateMemory(VkDevice dev, const VkMemoryAllocateInfo *info, const 
 }
 void vkFreeMemory(VkDevice dev, VkDeviceMemory memory, const VkAllocationCallbacks *a) { NEXT(vkFreeMemory) memories_made -= memory != VK_NULL_HANDLE; next(dev, memory, a); }
 VkResult vkBindImageMemory(VkDevice dev, VkImage image, VkDeviceMemory memory, VkDeviceSize offset) { NEXT(vkBindImageMemory) return bind_result ? bind_result : next(dev, image, memory, offset); }
+void vkGetPhysicalDeviceFeatures(VkPhysicalDevice phys, VkPhysicalDeviceFeatures *f) { NEXT(vkGetPhysicalDeviceFeatures) next(phys, f); f->logicOp = VK_FALSE; }   /* a device without logic operations (test_horizon_gpu.py has them) */
 VkResult vkCreateImageView(VkDevice dev, const VkImageViewCreateInfo *info, const VkAllocationCallbacks *a, VkImageView *out) { NEXT(vkCreateImageView) VkResult r = next(dev, info, a, out); views_made += r == VK_SUCCESS; return r; }
 void vkDestroyImageView(VkDevice dev, VkImageView view, const VkAllocationCallbacks *a) { NEXT(vkDestroyImageView) views_made -= view != VK_NULL_HANDLE; next(dev, view, a); }
 void vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer from, VkImage to, VkImageLayout layout, uint32_t n, const VkBufferImageCopy *regions) { NEXT(vkCmdCopyBufferToImage) uploaded = regions[0].imageExtent; next(cb, from, to, layout, n, regions); }
@@ -272,7 +275,7 @@ static void an_upload_that_does_not_fit(void)
 }
 
 /* ---- the replay: the image of a render target is asked once and kept by the texture's pointer ---- */
-enum { OP_PROGRAM = 7, OP_DRAW = 11, OP_TARGETS = 12, PROGRAM = 0x1000, TARGET = 0x2000 };
+enum { OP_PROGRAM = 7, OP_BIND_STATE = 8, OP_DRAW = 11, OP_TARGETS = 12, PROGRAM = 0x1000, TARGET = 0x2000 };
 static uint32_t target_id; static int target_asked;
 
 static int program_cb(uint64_t program, ProgInfo *out)
@@ -283,15 +286,17 @@ static int program_cb(uint64_t program, ProgInfo *out)
 }
 static int target_cb(uint64_t ptr, ImgInfo *out) { (void)ptr; target_asked++; out->id = target_id; out->w = out->h = SIZE; out->layers = 1; return 0; }
 
-static void replay_draw(void)
+enum { COPY = 3, OR = 7 };   /* NVNlogicOp */
+static void replay_draw_with(uint64_t logic_op)
 {
-    const uint64_t rec[] = { OP_PROGRAM | 3ull << 32, PROGRAM, 0x1F,
+    const uint64_t rec[] = { OP_BIND_STATE | 4ull << 32, 1 /* a colour state */, logic_op << 8 | 8 << 12 /* no alpha test */, 0, OP_PROGRAM | 3ull << 32, PROGRAM, 0x1F,
                              OP_TARGETS | 10ull << 32, 1, 0, 0, 0, 0, TARGET, 0, 0, 0,
                              OP_DRAW | 10ull << 32, 0, TRIANGLES, 0, 3, 0, 0, 0, 0, 1 };
     uint32_t stop = 0;
     nx2rep_begin();
     CHECK(nx2rep_run((const uint8_t *)rec, sizeof rec, &stop) == 0);
 }
+static void replay_draw(void) { replay_draw_with(COPY); }
 
 static void a_render_target_made_again_at_its_address(void)
 {
@@ -317,13 +322,29 @@ static void a_render_target_made_again_at_its_address(void)
     nx2gpu_image_free(bystander); nx2gpu_image_free(kept); nx2gpu_image_free(target_id);
 }
 
+/* A logic operation the device does not have: the draw is made without it, and counted for the report of the run ("state not applied") */
+static void a_logic_operation_the_device_does_not_have(void)
+{
+    enum { NOT_APPLIED = 8 + 18 /* SK_LOGIC_OP */ };
+    uint64_t before[256], after[256]; uint8_t plain[BYTES], with_or[BYTES];
+    CHECK(!nx2gpu_logic_ops());
+    nx2rep_callbacks(program_cb, NULL, target_cb, NULL); target_id = filled(BLUE); nx2rep_epoch(2);
+    nx2rep_stats(before); replay_draw(); nx2rep_stats(after);
+    CHECK(after[NOT_APPLIED] == before[NOT_APPLIED]); CHECK(nx2gpu_read(target_id, plain, BYTES) == 0);
+    CHECK(nx2gpu_clear_color(target_id, BLUE, 0, 0, 0, 0) == 0);
+    replay_draw_with(OR); nx2rep_stats(after);
+    CHECK(after[NOT_APPLIED] == before[NOT_APPLIED] + 1); CHECK(after[0] == before[0] + 2);
+    CHECK(nx2gpu_read(target_id, with_or, BYTES) == 0 && !memcmp(with_or, plain, BYTES)); CHECK(!centre_is(target_id, BLUE));
+    nx2gpu_image_free(target_id);
+}
+
 int main(void)
 {
     const char *want = getenv("NX2LINUX_GPU");
     if (nx2gpu_open(want && !strcmp(want, "soft"))) { fprintf(stderr, "SKIP: no Vulkan 1.3 device: %s\n", nx2gpu_error()); return 77; }
     vs = shader(NX2LINUX_SHADER_DIR "/triangle.vert.spv"); ps = shader(NX2LINUX_SHADER_DIR "/triangle.frag.spv"); ps_sampled = shader(NX2LINUX_SHADER_DIR "/sampled.frag.spv");
     CHECK(vs && ps && ps_sampled);
-    CHECK(nx2gpu_abi() == 4);   /* horizon_gpu.py: ABI */
+    CHECK(nx2gpu_abi() == 5);   /* horizon_gpu.py: ABI */
     int images_before = images_made, memories_before = memories_made, views_before = views_made;
     a_refusal_says_why();
     a_stale_id_reaches_nothing();
@@ -332,6 +353,7 @@ int main(void)
     a_sampler_for_each_way_to_sample();
     an_upload_that_does_not_fit();
     a_render_target_made_again_at_its_address();
+    a_logic_operation_the_device_does_not_have();
     more_images_than_slots();
     CHECK(images_made == images_before && memories_made == memories_before && views_made == views_before);   /* every image was given back to the driver, with its views */
     if (failures) { fprintf(stderr, "%d failures on %s\n", failures, nx2gpu_name()); return 1; }
