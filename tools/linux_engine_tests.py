@@ -6,7 +6,8 @@
 
 The list is the union of upstream's portable bucket (engine/dm/tools/run_tool_tests.py) and every dm/tools/tests/test_*.py that a
 patch of patches/series.common or series.linux creates. The bucket alone would skip ours: its detector reads a test's text and leaves
-out any that mentions clang, nx_extract or darwin. `run` ends with the tests run and skipped, and names the files where every test was skipped. Upstream's files start from engine/ by path, as upstream starts them. Ours start by
+out any that mentions clang, nx_extract or darwin. INCLUDED adds upstream files of that left-out set that cover a module the Linux
+chain imports. `run` ends with the tests run and skipped, and names the files where every test was skipped. Upstream's files start from engine/ by path, as upstream starts them. Ours start by
 module name from their own folder, because they import each other by bare name."""
 import argparse
 import importlib.util
@@ -24,6 +25,13 @@ EXCLUDED = {
     'test_build_seed_1818_1820.py': "NX2Apple test, Apple only: one case reads dm/games/<lower-case title ID> (needs macOS's "
                                     'case-insensitive disk), one builds a mac-app, which needs Apple silicon',
 }
+# Upstream files outside the portable bucket that test an engine module the Linux chain imports, and pass on Linux with no Remill and no macOS tool.
+INCLUDED = {
+    'test_native_c.py': 'native_c.py: the decompressor of nso.py (through decomp.py) is built with cc',
+    'test_romfs_read.py': 'romfs_image.py: horizon_fs.py reads the RomFS image with it',
+}
+
+
 def fork_tests(root=ROOT):
     """the test files that the patches of the two Linux series create, less those a later patch deletes"""
     found = set()
@@ -44,14 +52,17 @@ def portable_tests(engine):
 
 
 def plan(root=ROOT):
-    """([(file name, is ours)], {excluded file name: reason}). A test that a patch creates and engine/ lacks is an error."""
+    """([(file name, is ours)], {excluded file name: reason}). A test that a patch creates or INCLUDED names and engine/ lacks is an error."""
     engine = root / 'engine'
     ours, portable = fork_tests(root), portable_tests(engine)
     missing = sorted(n for n in ours if not (engine / TESTS / n).is_file())
     if missing:
         raise SystemExit(f'created by a patch but not in engine/{TESTS} (run tools/engine.py sync): {", ".join(missing)}')
+    gone = sorted(n for n in INCLUDED if not (engine / TESTS / n).is_file())
+    if gone:
+        raise SystemExit(f'in the INCLUDED table but not in engine/{TESTS} (renamed or removed upstream?): {", ".join(gone)}')
     excluded = {n: why for n, why in EXCLUDED.items() if n in portable - ours}
-    return [(n, n in ours) for n in sorted((portable | ours) - set(excluded))], excluded
+    return [(n, n in ours) for n in sorted((portable | ours | set(INCLUDED)) - set(excluded))], excluded
 
 
 def command(name, is_ours, engine):

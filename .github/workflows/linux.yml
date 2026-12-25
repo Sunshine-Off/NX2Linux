@@ -53,7 +53,7 @@ jobs:
         run: python3 -m unittest discover -s linux/cli/tests
       - name: Engine tests that need no game and no toolchain
         run: |
-          # tools/linux_engine_tests.py picks them: upstream's portable bucket plus every test the Linux patches create.
+          # tools/linux_engine_tests.py picks them: upstream's portable bucket, every test the Linux patches create, and its INCLUDED table.
           "$NX2_PYTHON" -m pip install fonttools   # upstream's portable tests import it too, the workers do not
           "$NX2_PYTHON" tools/linux_engine_tests.py run --gha
 

@@ -33,6 +33,9 @@ class Tree(unittest.TestCase):
         (self.engine / 'dm/tools/run_tool_tests.py').write_text(RUNNER)
         self.patches('common', {})
         self.patches('linux', {})
+        included = mock.patch.object(let, 'INCLUDED', {})
+        included.start()
+        self.addCleanup(included.stop)
 
     def patches(self, cls, patches):
         (self.root / 'patches' / f'series.{cls}').write_text(''.join(n + '\n' for n in patches))
@@ -52,6 +55,13 @@ class Tree(unittest.TestCase):
         tests, excluded = let.plan(self.root)
         self.assertEqual(tests, [('test_ours.py', True), ('test_shared.py', True), ('test_up.py', False)])
         self.assertEqual(excluded, {})
+
+    def test_an_included_file_runs_as_upstream_and_a_missing_one_is_an_error(self):
+        self.add_test('test_up_mac.py', PASS + '# clang\n')
+        with mock.patch.object(let, 'INCLUDED', {'test_up_mac.py': 'why'}):
+            self.assertEqual(let.plan(self.root)[0], [('test_up_mac.py', False)])
+        with mock.patch.object(let, 'INCLUDED', {'test_renamed.py': 'why'}), self.assertRaisesRegex(SystemExit, 'test_renamed.py'):
+            let.plan(self.root)
 
     def test_the_summary_counts_the_skips_and_names_the_files_skipped_entirely(self):
         head = 'import unittest\n'
